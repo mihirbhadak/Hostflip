@@ -43,3 +43,11 @@ func alert(msg string) {
 	c, _ := syscall.UTF16PtrFromString(name)
 	syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)), 0x10)
 }
+
+// removeDir deletes a folder a few seconds from now, after this program (which lives in it) has exited.
+func removeDir(dir string) {
+	c := exec.Command("cmd")
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000,
+		CmdLine: `cmd /c "ping -n 4 127.0.0.1 >nul & rmdir /s /q "` + dir + `""`}
+	c.Start()
+}

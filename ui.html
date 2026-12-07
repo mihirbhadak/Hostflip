@@ -141,6 +141,19 @@
   .oneline code { font-family:var(--mono); font-size:13px; flex:1; overflow-wrap:anywhere; }
   .rule { height:1px; background:var(--line); }
 
+  /* ---- settings, questions ---- */
+  .settings { display:grid; gap:10px; font-size:14px; }
+  .set-row { display:flex; align-items:center; gap:10px; min-height:28px; }
+  .set-row span { flex:1; }
+  .set-note { font-size:12.5px; color:var(--dim); margin-top:-6px; }
+  .set-note:empty { display:none; }
+  .ask { background:var(--surface); border-radius:10px; box-shadow:inset 4px 0 0 var(--ink), 0 0 0 1px var(--line); padding:14px 16px 14px 20px; margin-bottom:18px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .ask div { flex:1; min-width:220px; }
+  .ask b { display:block; font-weight:650; }
+  .ask span { color:var(--dim); font-size:13.5px; }
+  .ask form { display:flex; gap:8px; flex:1 1 100%; }
+  .ask input { flex:1; min-width:0; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--bg); font-family:var(--mono); font-size:13px; }
+
   /* ---- toasts + offline ---- */
   #toasts { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); display:grid; gap:8px; z-index:20; width:max-content; max-width:calc(100vw - 32px); }
   .toast { background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:10px; font-size:14px; font-weight:550; box-shadow:0 8px 30px rgb(0 0 0 / .25); animation:rise .2s ease-out; }
@@ -149,6 +162,7 @@
   @keyframes rise { from { opacity:0; transform:translateY(10px); } }
   #offline { display:none; position:sticky; top:0; z-index:15; background:var(--off); color:#fff; text-align:center; padding:10px 16px; font-weight:550; }
   body.offline #offline { display:block; }
+  body.gone #offline { background:var(--ink); color:var(--bg); }
   body.offline .app { opacity:.45; pointer-events:none; }
 
   @media (max-width:860px) {
@@ -166,7 +180,7 @@
 </style>
 </head>
 <body>
-<div id="offline" role="alert">Hostflip is not running. Start it from the desktop shortcut, then this page reconnects by itself.</div>
+<div id="offline" role="alert"></div>
 
 <div class="app">
   <div class="side">
@@ -188,10 +202,31 @@
       <ol id="log"></ol>
     </section>
 
+    <section class="settings">
+      <div class="set-row"><span>Desktop shortcut</span>
+        <label class="sw"><input type="checkbox" id="deskSw" aria-label="Desktop shortcut"><i></i></label></div>
+      <div class="set-row"><span id="verText"></span>
+        <button class="btn small" data-act="check">Check for updates</button></div>
+      <p class="set-note" id="verMsg" aria-live="polite"></p>
+      <div class="set-row"><span></span><button class="btn small quiet warn" data-act="uninstall-ask">Uninstall Hostflip</button></div>
+    </section>
+
     <div class="paths" id="paths"></div>
   </div>
 
   <main>
+    <div class="ask" id="problem" hidden>
+      <div><b>Where is your hosts file?</b><span id="problemText"></span></div>
+      <form id="pathForm" novalidate>
+        <input name="path" aria-label="Path of the hosts file" placeholder="Full path of the hosts file" autocomplete="off" spellcheck="false">
+        <button class="btn solid">Use this file</button>
+      </form>
+    </div>
+    <div class="ask" id="deskAsk" hidden>
+      <div><b>Add a Hostflip shortcut to your desktop?</b><span>Double-clicking it switches everything, and its colour shows the state.</span></div>
+      <button class="btn solid" data-act="desk-yes">Yes, add it</button>
+      <button class="btn" data-act="desk-no">No thanks</button>
+    </div>
     <div class="toolbar">
       <input class="search" id="filter" type="search" placeholder="Filter by name, address or group" aria-label="Filter hosts" autocomplete="off">
     </div>
@@ -266,12 +301,36 @@
   </div>
 </dialog>
 
+<dialog id="updDlg" aria-labelledby="updTitle">
+  <div class="dlg">
+    <h2 id="updTitle"></h2>
+    <p class="lead" id="updLead"></p>
+    <div class="dlg-foot">
+      <button class="btn solid" data-act="update-now">Update now</button>
+      <button class="btn quiet" data-act="close">Not now</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="unDlg" aria-labelledby="unTitle">
+  <div class="dlg">
+    <h2 id="unTitle">Uninstall Hostflip?</h2>
+    <p class="lead">This removes the tray icon, the desktop shortcut, the terminal command and Hostflip's own files, including your list of managed hosts.</p>
+    <p class="lead" style="margin-top:0">Your hosts file stays exactly as it is now. Hosts that are on stay on.</p>
+    <div class="dlg-foot">
+      <button class="btn solid" data-act="uninstall" style="background:var(--off); border-color:var(--off); color:#fff">Uninstall</button>
+      <button class="btn quiet" data-act="close">Keep Hostflip</button>
+    </div>
+  </div>
+</dialog>
+
 <div id="toasts" aria-live="polite"></div>
 
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let S = null, lastText = '', sig = '', filter = '', renaming = null, dlg = null;
+let expect = null, gone = false; // expect: the version an update is bringing; gone: uninstalled
 
 // ---------- talking to Hostflip ----------
 async function api(path, body) {
@@ -280,12 +339,17 @@ async function api(path, body) {
   return r;
 }
 async function load(force) {
+  if (gone) return;
   try {
     const text = await (await api('/api/state')).text();
     document.body.classList.remove('offline');
     if (text === lastText && !force) return;
     lastText = text; S = JSON.parse(text); render();
-  } catch (e) { document.body.classList.add('offline'); }
+  } catch (e) {
+    $('#offline').textContent = expect ? 'Updating Hostflip. This takes a few seconds.'
+      : 'Hostflip is not running. Start it again, then this page reconnects by itself.';
+    document.body.classList.add('offline');
+  }
 }
 // run one action, say what happened, then show the real state
 async function send(o, done) {
@@ -332,8 +396,42 @@ function render() {
   if (now !== sig && renaming === null) { sig = now; build(); }
   patch();
   drawLog();
+  drawSettings();
   $('#paths').innerHTML = `<div><b>Hosts file</b>${esc(S.hostsFile)}</div><div><b>Setup file</b>${esc(S.configFile)}</div>`;
 }
+
+function drawSettings() {
+  $('#problem').hidden = !S.problem; $('#problemText').textContent = S.problem || '';
+  $('#deskAsk').hidden = S.desktop !== null || !!S.problem;
+  $('#deskSw').checked = S.desktop === true;
+  $('#verText').textContent = 'Version ' + S.version.replace(/^v/, '');
+  if (expect && S.version === expect) { toast('Updated to version ' + expect.replace(/^v/, '')); expect = null; $('#verMsg').textContent = ''; }
+}
+const setDesk = on => send({op: 'desktop', on}, on ? 'Added a shortcut to your desktop' : 'Removed the desktop shortcut');
+async function checkUpdate(btn) {
+  btn.disabled = true; $('#verMsg').textContent = 'Checking...';
+  try {
+    const u = await (await api('/api/update/check')).json();
+    if (!u.available) $('#verMsg').textContent = 'You have the newest version.';
+    else { $('#verMsg').textContent = ''; $('#updDlg').dataset.tag = u.latest;
+      $('#updTitle').textContent = 'Version ' + u.latest.replace(/^v/, '') + ' is available';
+      $('#updLead').textContent = 'You have ' + u.current.replace(/^v/, '') + '. Updating takes a few seconds. Your hosts, groups and settings stay as they are.';
+      $('#updDlg').showModal(); }
+  } catch (e) { $('#verMsg').textContent = 'Could not check for updates: ' + e.message; }
+  btn.disabled = false;
+}
+async function updateNow() {
+  $('#updDlg').close(); expect = $('#updDlg').dataset.tag; $('#verMsg').textContent = 'Downloading the update...';
+  try { await api('/api/update/apply', {}); $('#verMsg').textContent = 'Installing the update...'; }
+  catch (e) { expect = null; $('#verMsg').textContent = 'The update did not work: ' + e.message; }
+}
+async function uninstallNow() {
+  $('#unDlg').close();
+  try { await api('/api/uninstall', {}); } catch (e) { return toast(e.message, true); }
+  gone = true; document.body.classList.add('offline', 'gone');
+  $('#offline').textContent = 'Hostflip is uninstalled. Your hosts file was left as it is. You can close this tab.';
+}
+$('#pathForm').addEventListener('submit', e => { e.preventDefault(); send({op: 'hostsfile', name: e.target.path.value}, 'Using that hosts file'); });
 
 // build: the structure. Only runs when hosts, groups or the filter change, so switches can animate.
 function build() {
@@ -396,7 +494,7 @@ function patch() {
 
 // "2026-01-15 11:40:12  OFF  group Staging (2 hosts)  via tray" -> a sentence and a relative time
 function drawLog() {
-  const verbs = {ON: 'Turned on', OFF: 'Turned off', ADD: 'Added', EDIT: 'Changed', GROUP: 'Moved', UNMANAGE: 'Stopped managing', DELETE: 'Deleted', RENAME: 'Renamed', IMPORT: 'Imported', SETUP: 'Set up Hostflip'};
+  const verbs = {ON: 'Turned on', OFF: 'Turned off', ADD: 'Added', EDIT: 'Changed', GROUP: 'Moved', UNMANAGE: 'Stopped managing', DELETE: 'Deleted', RENAME: 'Renamed', IMPORT: 'Imported', SETUP: 'Set up Hostflip', DESKTOP: 'Desktop', HOSTSFILE: 'Hosts file'};
   const from = {tray: 'from the tray', shortcut: 'from the desktop shortcut', configure: 'on this screen', terminal: 'from the terminal', setup: 'during setup'};
   const ago = t => { const s = (Date.now() - new Date(t.replace(' ', 'T'))) / 1000;
     return s < 50 ? 'just now' : s < 3300 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : t.slice(0, 10); };
@@ -409,7 +507,8 @@ function drawLog() {
 
 // ---------- switching (the screen changes at once, then confirms with the real state) ----------
 document.addEventListener('change', e => {
-  const t = e.target; if (!t.dataset.sw) return;
+  const t = e.target; if (t.id === 'deskSw') return setDesk(t.checked);
+  if (!t.dataset.sw) return;
   const on = t.checked;
   if (t.dataset.sw === 'host') {
     const h = S.managed[t.dataset.i]; h.on = on; patch();
@@ -482,6 +581,11 @@ document.addEventListener('click', async e => {
   else if (a === 'del-ask' || a === 'del-no') { $('#delAsk').hidden = a === 'del-ask'; $('#delSure').hidden = a !== 'del-ask'; }
   else if (a === 'delete') { $('#hostDlg').close(); send({op: 'delete', key: dlg.h.key}, `Deleted ${label(dlg.h)}`); }
   else if (a === 'rename') startRename(t.closest('.group'));
+  else if (a === 'desk-yes' || a === 'desk-no') setDesk(a === 'desk-yes');
+  else if (a === 'check') checkUpdate(t);
+  else if (a === 'update-now') updateNow();
+  else if (a === 'uninstall-ask') $('#unDlg').showModal();
+  else if (a === 'uninstall') uninstallNow();
   else if (a === 'copy') { await navigator.clipboard.writeText($('#line').textContent); t.textContent = 'Copied'; setTimeout(() => t.textContent = 'Copy', 1500); }
   else if (a === 'export') { try { const b = await (await api('/api/export')).blob(), l = document.createElement('a');
       l.href = URL.createObjectURL(b); l.download = 'hostflip-config.json'; l.click(); toast('Exported hostflip-config.json'); } catch (err) { toast(err.message, true); } }

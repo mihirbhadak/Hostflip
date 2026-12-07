@@ -25,7 +25,7 @@ import (
 
 const (
 	name    = "Hostflip"
-	addr    = "127.0.0.1:47812" // tray's local server: Configure screen + single-instance lock
+	repo    = "https://github.com/mihirbhadak/Hostflip" // where updates come from
 	logKeep = 20
 	stamp   = "2006-01-02 15:04:05"
 	usage   = `Hostflip - switch hosts-file entries on and off
@@ -38,7 +38,11 @@ const (
   hostflip export [file]                  write the config for sharing (default: screen)
   hostflip log                            last 20 actions
   hostflip config                         open the Configure screen
-  hostflip uninstall                      remove shortcut, autostart and permissions`
+  hostflip desktop on|off                 add or remove the desktop shortcut
+  hostflip update                         install the newest version, if there is one
+  hostflip hosts-file [path]              show the hosts file in use, or set it if yours is elsewhere
+  hostflip version                        show the installed version
+  hostflip uninstall                      remove Hostflip (your hosts file stays as it is)`
 )
 
 var (
@@ -49,14 +53,14 @@ var (
 	logPath   = filepath.Join(data, "hostflip.log")
 	binDir    = filepath.Join(data, "bin")
 	installed = filepath.Join(data, "hostflip"+map[bool]string{true: ".exe"}[goos == "windows"])
-	hostsPath = func() string {
-		if p := os.Getenv("HOSTFLIP_HOSTS"); p != "" {
-			return p
+	hostsPath = "" // set by findHosts when the program starts
+	osNames   = map[string]string{"windows": "Windows", "darwin": "macOS", "linux": "Linux"}
+	version   = "dev"           // set at build time: -ldflags "-X main.version=v1.2.3"
+	addr      = func() string { // tray local server: Configure screen + single-instance lock
+		if a := os.Getenv("HOSTFLIP_ADDR"); a != "" { // for testing next to a real install
+			return a
 		}
-		if goos == "windows" {
-			return filepath.Join(os.Getenv("SystemRoot"), "System32", "drivers", "etc", "hosts")
-		}
-		return "/etc/hosts"
+		return "127.0.0.1:47812"
 	}()
 	via = "terminal" // who did it, for the log: terminal | tray | shortcut | configure | setup
 	mu  sync.Mutex
@@ -71,8 +75,10 @@ type Host struct {
 }
 
 type Config struct {
-	Hosts   []Host
-	Granted bool // setup gave this user write access to the hosts file (so uninstall takes it back)
+	Hosts     []Host
+	Granted   bool   // setup gave this user write access to the hosts file (so uninstall takes it back)
+	Desktop   *bool  // desktop shortcut wanted? nil = not asked yet
+	HostsFile string // only set when the hosts file is not in the system's usual place
 }
 
 type fileGroup struct {
@@ -87,7 +93,9 @@ type fileConfig struct {
 }
 
 type fileSetup struct {
-	GrantedHostsAccess bool `json:"grantedHostsAccess"`
+	GrantedHostsAccess bool   `json:"grantedHostsAccess"`
+	DesktopShortcut    *bool  `json:"desktopShortcut,omitempty"`
+	HostsFile          string `json:"hostsFile,omitempty"`
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -176,7 +184,9 @@ func decodeConfig(b []byte) (*Config, error) {
 	if err := add(fc.Ungrouped, ""); err != nil {
 		return c, err
 	}
-	c.Granted = fc.Setup != nil && fc.Setup.GrantedHostsAccess
+	if fc.Setup != nil {
+		c.Granted, c.Desktop, c.HostsFile = fc.Setup.GrantedHostsAccess, fc.Setup.DesktopShortcut, fc.Setup.HostsFile
+	}
 	return c, nil
 }
 
@@ -197,8 +207,8 @@ func (c *Config) encode(share bool) []byte {
 			fc.Ungrouped = append(fc.Ungrouped, h)
 		}
 	}
-	if c.Granted && !share {
-		fc.Setup = &fileSetup{true}
+	if (c.Granted || c.Desktop != nil || c.HostsFile != "") && !share {
+		fc.Setup = &fileSetup{c.Granted, c.Desktop, c.HostsFile}
 	}
 	b, _ := json.MarshalIndent(fc, "", "  ")
 	return append(b, '\n')
@@ -214,6 +224,61 @@ func loadConfig() *Config {
 }
 
 // ---------- hosts file ----------
+
+// defaultHosts lists where this operating system keeps its hosts file, most usual place first.
+func defaultHosts() []string {
+	switch goos {
+	case "windows":
+		var out []string
+		for _, root := range []string{os.Getenv("SystemRoot"), os.Getenv("windir"), `C:\Windows`} {
+			if root != "" {
+				out = append(out, filepath.Join(root, "System32", "drivers", "etc", "hosts"))
+			}
+		}
+		return out
+	case "darwin":
+		return []string{"/etc/hosts", "/private/etc/hosts"}
+	}
+	return []string{"/etc/hosts"}
+}
+
+// findHosts picks the hosts file: the system's usual place if the file is there, otherwise
+// the place the user gave. If neither exists it returns the usual place, and the Configure
+// screen asks where the file is.
+func findHosts() string {
+	if p := os.Getenv("HOSTFLIP_HOSTS"); p != "" { // for testing
+		return p
+	}
+	isFile := func(p string) bool { fi, err := os.Stat(p); return err == nil && !fi.IsDir() }
+	for _, p := range defaultHosts() {
+		if isFile(p) {
+			return p
+		}
+	}
+	if p := loadConfig().HostsFile; p != "" && isFile(p) {
+		return p
+	}
+	return defaultHosts()[0]
+}
+
+// setHostsFile remembers where the hosts file is, for the rare machine where it is not in the usual place.
+func setHostsFile(path, by string) error {
+	path = strings.Trim(strings.TrimSpace(path), `"`)
+	if fi, err := os.Stat(path); err != nil || fi.IsDir() {
+		return fmt.Errorf("there is no file at %s", path)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	c := loadConfig()
+	c.HostsFile = path
+	os.MkdirAll(data, 0o755)
+	if err := os.WriteFile(confPath, c.encode(false), 0o644); err != nil {
+		return err
+	}
+	hostsPath = path
+	logAdd("HOSTSFILE set to "+path, by)
+	return nil
+}
 
 type line struct {
 	raw  string
@@ -713,11 +778,14 @@ func printStatus() error {
 
 func main() {
 	attachConsole()
+	hostsPath = findHosts()
 	var args []string
-	group := ""
+	group, quiet := "", false
 	for i := 1; i < len(os.Args); i++ {
 		a := os.Args[i]
 		switch {
+		case a == "--quiet":
+			quiet = true
 		case strings.HasPrefix(a, "--via="):
 			via = a[6:]
 		case strings.HasPrefix(a, "--group="):
@@ -742,16 +810,22 @@ func main() {
 		self, _ = filepath.EvalSymlinks(self)
 		a, _ := os.Stat(self)
 		if b, e := os.Stat(installed); e == nil && os.SameFile(a, b) {
-			tray()
+			if !tray() { // already in the tray: a double-click opens the dashboard
+				openURL("http://" + addr + "/")
+			}
 		} else {
-			err = install(self)
+			err = install(self, quiet)
 		}
 	case "tray":
 		tray()
 	case "status", "list":
 		err = printStatus()
 	case "toggle":
-		err = act(doSet("", arg, nil))
+		if via == "shortcut" && len(loadConfig().Hosts) == 0 {
+			openConfig()
+		} else {
+			err = act(doSet("", arg, nil))
+		}
 	case "on":
 		err = act(doSet("", arg, &t))
 	case "off":
@@ -782,8 +856,37 @@ func main() {
 		fmt.Println(strings.Join(readLog(), "\n"))
 	case "config":
 		openConfig()
+	case "desktop":
+		if arg != "on" && arg != "off" {
+			err = fmt.Errorf("usage: hostflip desktop on|off")
+		} else {
+			err = setDesktop(arg == "on", via)
+		}
+	case "hosts-file":
+		if arg != "" {
+			err = setHostsFile(arg, via)
+		}
+		if err == nil {
+			fmt.Println(osNames[goos]+" hosts file:", hostsPath)
+		}
+	case "version":
+		fmt.Println(name, version)
+	case "update":
+		var tag string
+		if tag, err = latestVersion(); err == nil {
+			if !newer(tag, version) {
+				fmt.Println(name, version, "is the newest version.")
+			} else {
+				fmt.Println("Updating", version, "to", tag, "...")
+				if err = applyUpdate(tag); err == nil {
+					fmt.Println("Done. Hostflip restarts by itself.")
+				}
+			}
+		}
 	case "uninstall":
-		err = uninstall()
+		if err = uninstall(false); err == nil {
+			fmt.Println("Hostflip is removed. Your hosts file was left as it is.")
+		}
 	default:
 		fmt.Println(usage)
 	}

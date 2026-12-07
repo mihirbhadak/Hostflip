@@ -78,7 +78,20 @@ flowchart TD
    | Windows | `Hostflip.lnk` on the Desktop | shortcut in the Startup folder |
    | macOS | `Hostflip.app` on the Desktop | LaunchAgent `local.hostflip.plist` |
    | Linux | `hostflip.desktop` on the Desktop | `~/.config/autostart/hostflip.desktop` |
-9. **Start the tray** from the installed copy. If nothing is managed yet, the Configure screen opens.
+9. **Start the tray** from the installed copy. The Configure screen opens when nothing is managed yet or
+   the desktop-shortcut question has not been answered.
+
+Two details of setup:
+
+- **Hosts file.** Before anything else the program works out the operating system and checks that
+  system's usual hosts-file locations (`%SystemRoot%\System32\drivers\etc\hosts` on Windows; `/etc/hosts`,
+  then `/private/etc/hosts` on macOS; `/etc/hosts` on Linux). The first one that exists is used. If none
+  exists, setup still finishes and the Configure screen asks for the path, which is kept in `config.json`.
+- **Desktop shortcut.** It is not created automatically. The Configure screen asks yes or no and
+  remembers the answer in `config.json`; an update keeps it.
+
+Double-clicking the installed program while the tray is already running opens the Configure screen. The
+desktop shortcut does the same while nothing is managed.
 
 ## Switching
 
@@ -154,7 +167,10 @@ default browser. This needs no UI library and looks the same on every OS.
 | `GET /api/state` | managed hosts, other hosts-file entries, groups, log |
 | `POST /api/op` | one action: `set`, `save` (add/edit), `unmanage`, `delete`, `rename`, `import` |
 | `GET /api/export` | the config for sharing |
-| `POST /api/quit` | stop the tray (used by update and uninstall) |
+| `GET /api/update/check` | ask GitHub for the newest version and compare |
+| `POST /api/update/apply` | download that version and run it |
+| `POST /api/uninstall` | remove Hostflip from this machine |
+| `POST /api/quit` | stop the tray (used by a newer copy that is installing itself) |
 
 Protection, since this server can change the hosts file:
 
@@ -199,15 +215,41 @@ else is the Go standard library plus tools every OS already has (PowerShell and 
 Windows and Linux are built from any OS with `sh build.sh`. The macOS tray code needs Apple's compiler, so
 `.github/workflows/build.yml` builds the Mac app (Intel and Apple Silicon in one file) on a GitHub Mac runner.
 
+## Updates
+
+Hostflip only looks for updates when asked (the button, or `hostflip update`).
+
+```mermaid
+flowchart TD
+    A[Check for updates] --> B[Ask GitHub which release is newest]
+    B --> C{Newer than mine?}
+    C -- no --> D[You have the newest version]
+    C -- yes --> E{Update now?}
+    E -- no --> F[Nothing changes]
+    E -- yes --> G[Download the file for this system]
+    G --> H[Run it: it replaces the installed copy<br>and restarts the tray]
+    H --> I[The page reconnects and shows the new version]
+```
+
+- The check requests `releases/latest` on GitHub and reads the version from where it redirects. No
+  account, no API key, and nothing about the machine is sent.
+- The version of a build is set at build time from the release tag.
+- "Run it" is the normal installation flow above, so an update and a fresh install share one code path.
+  The Mac download is a zipped app; the program is taken out of the zip first.
+- A download smaller than 1 MB is treated as broken and nothing is changed.
+
 ## Uninstall
 
-`hostflip uninstall` stops the tray, removes the desktop shortcut, start-at-login and the terminal command,
-and, if setup added the hosts permission, asks for admin once more to remove it. The hosts file is left as it is.
-Deleting `~/.hostflip` removes the rest.
+From the Configure screen or `hostflip uninstall`: removes the desktop shortcut, start-at-login and the
+terminal command; if setup added the hosts permission, asks for admin once more to remove it; then deletes
+`~/.hostflip`. On Windows a program cannot delete its own running file, so the folder is removed by a
+small delayed command a few seconds after the program has exited. The hosts file is left as it is.
 
 ## Security notes
 
 - The only privileged action is the one-time permission change. The program never runs as admin.
 - The trade-off: afterwards any program running as that user can edit the hosts file without a prompt.
-- Nothing is sent over the network. The only download is a config address you ask it to import.
+- Network use happens only when you ask: importing a config from an address, checking for updates,
+  and downloading an update from this project's GitHub releases. Updates are fetched over HTTPS and
+  are not otherwise signed.
 - Import only from sources you trust, and look at what was added before switching it on.

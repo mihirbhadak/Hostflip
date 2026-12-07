@@ -25,3 +25,5 @@ func alert(msg string) {
 		exec.Command("zenity", "--error", "--title", name, "--text", msg).Run()
 	}
 }
+
+func removeDir(dir string) { os.RemoveAll(dir) }

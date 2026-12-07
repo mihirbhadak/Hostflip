@@ -9,6 +9,7 @@ server and back. One small program per OS. Nothing else to install.
 - **Groups**: switch a whole group, or a single host
 - **Terminal** command for everything
 - **Share** a setup with a file or a web address: a new teammate needs one line
+- **Updates and uninstall** from the Configure screen, when you ask for them
 
 ![The Hostflip Configure screen: a power button showing the overall state, and groups of hosts with a switch each](docs/screenshot.png)
 
@@ -54,14 +55,21 @@ All versions are on the [releases page](https://github.com/mihirbhadak/Hostflip/
 
 ### What setup does
 
-The program copies itself to `~/.hostflip`, asks for admin **once** (to let your account edit the hosts
-file), adds the tray icon, the desktop shortcut, the `hostflip` terminal command and start-at-login, then
-opens the Configure screen. The downloaded file can be deleted. To update, run the install line again.
+1. Works out which system it is on (Windows, macOS or Linux) and looks for the hosts file in that
+   system's usual place. If the file is there, it is used. If not, the Configure screen asks where it is.
+2. Copies itself to `~/.hostflip`. The downloaded file can be deleted afterwards.
+3. Asks for admin **once**, to let your account edit the hosts file.
+4. Adds the tray icon, the `hostflip` terminal command and start-at-login.
+5. Opens the Configure screen, which asks one question: **add a shortcut to your desktop, yes or no?**
+   You can change the answer later with the *Desktop shortcut* switch.
 
 The warnings mentioned above appear because the program is not code-signed. The paste-in-a-terminal
 lines avoid them.
 
 Windows 11 puts new tray icons in the `^` overflow. Drag the icon onto the taskbar once.
+
+Double-clicking Hostflip when it is already running opens the Configure screen. So does the desktop
+shortcut while nothing is managed yet.
 
 ## Using it
 
@@ -84,6 +92,7 @@ Windows 11 puts new tray icons in the `^` overflow. Drag the icon onto the taskb
   the one line a teammate can run instead.
 - **Filter** by name, address or group (press `/`).
 - **Recent activity**: the latest actions in plain words. `hostflip log` shows all 20.
+- **Desktop shortcut** switch, **Check for updates** and **Uninstall Hostflip**, in the side column.
 
 Switches respond at once and the page follows changes made from the tray or the terminal by itself.
 
@@ -98,7 +107,11 @@ hostflip import <file|url>               add the hosts from a shared config
 hostflip export [file]                   write the config for sharing
 hostflip log                             last 20 actions
 hostflip config                          open the Configure screen
-hostflip uninstall                       remove shortcut, autostart and permissions
+hostflip desktop on|off                  add or remove the desktop shortcut
+hostflip update                          install the newest version, if there is one
+hostflip hosts-file [path]               show the hosts file in use, or set it if yours is elsewhere
+hostflip version                         show the installed version
+hostflip uninstall                       remove Hostflip (your hosts file stays as it is)
 ```
 
 Open a new terminal after setup so it picks up the command.
@@ -180,6 +193,18 @@ The Mac app can only be compiled on a Mac. `.github/workflows/build.yml` builds 
 
 How it works inside: [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
 
+## Updating
+
+Press **Check for updates** in the Configure screen. If a newer version exists it asks whether to update;
+on *Update now* it downloads the new version, swaps itself and restarts, keeping your hosts, groups and
+settings. From a terminal: `hostflip update`.
+
+Hostflip never checks by itself. The check asks GitHub for the newest release and sends nothing about you.
+
 ## Uninstall
 
-`hostflip uninstall`, then delete `~/.hostflip`. Your hosts file is left as it is.
+Press **Uninstall Hostflip** in the Configure screen and confirm, or run `hostflip uninstall`.
+
+It removes the tray icon, the desktop shortcut, start-at-login, the terminal command, the hosts permission
+if setup added it, and the `~/.hostflip` folder with your list of managed hosts. Your hosts file is left
+exactly as it is: hosts that are on stay on.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
@@ -8,12 +9,15 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -173,15 +177,23 @@ func elevate(grant bool) {
 
 // ---------- desktop shortcut, start at login, terminal command ----------
 
+// winFolder gives PowerShell the user's Desktop or Startup folder.
+func winFolder(kind string) string {
+	if d := os.Getenv("HOSTFLIP_TEST_FOLDERS"); d != "" { // for testing next to a real install
+		return "'" + q(filepath.Join(d, kind)) + "'"
+	}
+	return "([Environment]::GetFolderPath('" + kind + "'))"
+}
+
 func winLnk(folder, args, icon, desc string, create bool) {
 	cond := "(Test-Path $p)"
 	if create {
 		cond = "$true"
 	}
-	ps(fmt.Sprintf("$p=Join-Path ([Environment]::GetFolderPath('%s')) '%s.lnk';if(%s){"+
+	ps(fmt.Sprintf("$p=Join-Path %s '%s.lnk';if(%s){"+
 		"$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);$s.TargetPath='%s';"+
 		"$s.Arguments='%s';$s.IconLocation='%s';$s.Description='%s';$s.Save()}",
-		folder, name, cond, q(installed), args, q(icon), q(desc)))
+		winFolder(folder), name, cond, q(installed), args, q(icon), q(desc)))
 }
 
 func linuxDesktopDir() string {
@@ -308,7 +320,7 @@ func openConfig() {
 }
 
 // install copies this program to ~/.hostflip and sets everything up. Safe to run again (= update).
-func install(self string) error {
+func install(self string, quiet bool) error {
 	via = "setup"
 	quitRunning()
 	if err := os.MkdirAll(data, 0o755); err != nil {
@@ -325,6 +337,14 @@ func install(self string) error {
 	}
 	os.Remove(installed + ".old")
 	writeIcons()
+	if !exists(hostsPath) { // not where this system usually keeps it: finish setup, the Configure screen asks where it is
+		pathSetup(true)
+		autostart()
+		startTray()
+		time.Sleep(time.Second)
+		openURL("http://" + addr + "/")
+		return nil
+	}
 	granted := false
 	if !writable() {
 		elevate(true)
@@ -343,7 +363,7 @@ func install(self string) error {
 	managed := 0
 	err = act(func(c *Config, f *hostsFile) (string, error) {
 		c.Granted = c.Granted || granted
-		msg := "SETUP installed"
+		msg := "SETUP installed " + version
 		if shared != nil {
 			if m, err := doImport(shared, "hostflip-config.json")(c, f); err == nil {
 				msg = m
@@ -360,35 +380,169 @@ func install(self string) error {
 	if f, err = readHosts(); err != nil {
 		return err
 	}
-	shortcut(stateOf(c, f), true)
+	if c.Desktop != nil && *c.Desktop { // only if the user said yes; the Configure screen asks
+		shortcut(stateOf(c, f), true)
+	}
 	autostart()
 	startTray()
-	if managed == 0 { // first run: let the user choose what to manage
+	if !quiet && (managed == 0 || c.Desktop == nil) { // first run: choose what to manage, shortcut or not
 		time.Sleep(time.Second)
 		openURL("http://" + addr + "/")
 	}
 	return nil
 }
 
-func uninstall() error {
-	quitRunning()
+// setDesktop records the user's choice about the desktop shortcut and applies it.
+func setDesktop(on bool, by string) error {
+	err := actVia(by, func(c *Config, f *hostsFile) (string, error) {
+		c.Desktop = &on
+		return map[bool]string{true: "DESKTOP shortcut added", false: "DESKTOP shortcut removed"}[on], nil
+	})
+	if err != nil {
+		return err
+	}
+	shownState = ""
+	if !on {
+		removeShortcut()
+		return nil
+	}
+	f, err := readHosts()
+	if err != nil {
+		return err
+	}
+	shortcut(stateOf(loadConfig(), f), true)
+	return nil
+}
+
+func removeShortcut() {
 	switch goos {
 	case "windows":
-		ps("'Desktop','Startup'|%{Remove-Item (Join-Path ([Environment]::GetFolderPath($_)) '" + name + ".lnk') -ErrorAction SilentlyContinue}")
+		ps("Remove-Item (Join-Path " + winFolder("Desktop") + " '" + name + ".lnk') -ErrorAction SilentlyContinue")
+		refreshIcons()
 	case "darwin":
 		os.RemoveAll(macApp)
-		os.Remove(macAgent)
 	default:
 		os.Remove(filepath.Join(linuxDesktopDir(), "hostflip.desktop"))
+	}
+}
+
+// uninstall removes everything Hostflip added to the machine. The hosts file is left as it is.
+// inTray: called from the running tray (Configure screen), which then quits itself.
+func uninstall(inTray bool) error {
+	if !inTray {
+		quitRunning()
+	}
+	removeShortcut()
+	switch goos {
+	case "windows":
+		ps("Remove-Item (Join-Path " + winFolder("Startup") + " '" + name + ".lnk') -ErrorAction SilentlyContinue")
+	case "darwin":
+		os.Remove(macAgent)
+	default:
 		os.Remove(linuxAutostart)
 	}
 	pathSetup(false)
-	c := loadConfig()
-	if c.Granted {
+	if loadConfig().Granted {
 		elevate(false)
-		c.Granted = false
-		os.WriteFile(confPath, c.encode(false), 0o644)
 	}
-	fmt.Println("Removed shortcut, autostart and terminal command. Your hosts file was left as it is.\nDelete " + data + " to remove the rest.")
+	if home != "" && filepath.Base(data) == ".hostflip" {
+		removeDir(data) // program, config, log and icons
+	}
 	return nil
+}
+
+// ---------- updates (only when the user asks) ----------
+
+// latestVersion asks GitHub which release is the newest. Nothing about this machine is sent.
+func latestVersion() (string, error) {
+	c := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("GET", repo+"/releases/latest", nil)
+	req.Header.Set("User-Agent", "hostflip")
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("could not reach GitHub: %w", err)
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location") // .../releases/tag/v1.2.3
+	i := strings.LastIndex(loc, "/tag/")
+	if i < 0 {
+		return "", fmt.Errorf("no published version found")
+	}
+	return loc[i+5:], nil
+}
+
+// newer: is version a (like v1.2.3) later than b? A build without a proper version always updates.
+func newer(a, b string) bool {
+	parse := func(v string) (n [3]int, ok bool) {
+		p := strings.Split(strings.TrimPrefix(v, "v"), ".")
+		if len(p) != 3 {
+			return n, false
+		}
+		for i, s := range p {
+			x, err := strconv.Atoi(s)
+			if err != nil {
+				return n, false
+			}
+			n[i] = x
+		}
+		return n, true
+	}
+	x, okA := parse(a)
+	y, okB := parse(b)
+	if !okA || !okB {
+		return okA
+	}
+	for i := range x {
+		if x[i] != y[i] {
+			return x[i] > y[i]
+		}
+	}
+	return false
+}
+
+var updateFile = filepath.Join(data, "hostflip-update"+filepath.Ext(installed))
+
+// applyUpdate downloads that version for this system and runs it. The new program then
+// replaces the installed one and restarts the tray, exactly like a manual install.
+func applyUpdate(tag string) error {
+	asset := map[string]string{"windows": "Hostflip-windows.exe", "darwin": "Hostflip-mac.zip"}[goos]
+	if asset == "" {
+		asset = "hostflip-linux-" + runtime.GOARCH
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Get(repo + "/releases/download/" + tag + "/" + asset)
+	if err != nil {
+		return fmt.Errorf("download failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("download failed: %s has no file %s", tag, asset)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 200<<20))
+	if err != nil {
+		return fmt.Errorf("download failed: %w", err)
+	}
+	if goos == "darwin" { // the Mac download is a zipped app; take the program out of it
+		zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+		if err != nil {
+			return err
+		}
+		body = nil
+		for _, zf := range zr.File {
+			if strings.HasSuffix(zf.Name, "Contents/MacOS/"+name) {
+				if r, err := zf.Open(); err == nil {
+					body, _ = io.ReadAll(r)
+					r.Close()
+				}
+			}
+		}
+	}
+	if len(body) < 1<<20 {
+		return fmt.Errorf("the download looks incomplete, nothing was changed")
+	}
+	if err := os.WriteFile(updateFile, body, 0o755); err != nil {
+		return err
+	}
+	c := exec.Command(updateFile, "--quiet")
+	detach(c)
+	return c.Start()
 }

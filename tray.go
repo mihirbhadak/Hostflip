@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -18,14 +19,17 @@ import (
 var uiHTML []byte
 
 // tray shows the icon and serves the Configure screen on this machine only.
-func tray() {
+// It returns false, straight away, if a tray is already running.
+func tray() bool {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return // already running
+		return false
 	}
 	via = "tray"
+	go func() { time.Sleep(5 * time.Second); os.Remove(updateFile) }() // left over from an update
 	go http.Serve(ln, http.HandlerFunc(serve))
 	systray.Run(func() { go watch() }, func() {})
+	return true
 }
 
 func do(fn action) {
@@ -125,7 +129,11 @@ type uiHost struct {
 
 type uiState struct {
 	State     string   `json:"state"`
+	Version   string   `json:"version"`
+	Desktop   *bool    `json:"desktop"` // desktop shortcut: true, false, or null = not asked yet
 	HostsFile string   `json:"hostsFile"`
+	OS        string   `json:"os"`
+	Problem   string   `json:"problem"` // set when the hosts file cannot be read
 	Config    string   `json:"configFile"`
 	Groups    []string `json:"groups"`
 	Managed   []uiHost `json:"managed"`
@@ -135,12 +143,14 @@ type uiState struct {
 
 func snapshot() (*uiState, error) {
 	c := loadConfig()
+	s := &uiState{State: "none", Version: version, Desktop: c.Desktop, HostsFile: hostsPath, OS: osNames[goos], Config: confPath,
+		Groups: c.groups(), Managed: []uiHost{}, Other: []uiHost{}, Log: readLog()}
 	f, err := readHosts()
-	if err != nil {
-		return nil, err
+	if err != nil { // the page then asks where the hosts file is
+		s.Problem = "Hostflip looked for the " + s.OS + " hosts file at " + hostsPath + " and could not read it."
+		return s, nil
 	}
-	s := &uiState{State: stateOf(c, f), HostsFile: hostsPath, Config: confPath, Groups: c.groups(),
-		Managed: []uiHost{}, Other: []uiHost{}, Log: readLog()}
+	s.State = stateOf(c, f)
 	for _, h := range c.Hosts {
 		u := uiHost{Key: h.key(), IP: h.IP, Names: h.Names, Group: h.Group, On: f.isOn(h.key())}
 		idx := f.find(h.key())
@@ -207,6 +217,32 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/export":
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(loadConfig().encode(true))
+	case "/api/update/check":
+		tag, err := latestVersion()
+		if err != nil {
+			fail(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"current": version, "latest": tag, "available": newer(tag, version)})
+	case "/api/update/apply":
+		tag, err := latestVersion()
+		if err == nil && r.Method == "POST" {
+			err = applyUpdate(tag)
+		}
+		if err != nil {
+			fail(err)
+		}
+	case "/api/uninstall":
+		if r.Method != "POST" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		go func() {
+			time.Sleep(300 * time.Millisecond) // let this answer reach the page first
+			uninstall(true)
+			systray.Quit()
+		}()
 	case "/api/quit":
 		go func() { time.Sleep(200 * time.Millisecond); systray.Quit() }()
 	case "/api/op":
@@ -214,6 +250,18 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 		if err := json.Unmarshal(body, &o); err != nil || r.Method != "POST" {
 			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if o.Op == "hostsfile" {
+			if err := setHostsFile(o.Name, "configure"); err != nil {
+				fail(err)
+			}
+			return
+		}
+		if o.Op == "desktop" && o.On != nil {
+			if err := setDesktop(*o.On, "configure"); err != nil {
+				fail(err)
+			}
 			return
 		}
 		var fn action
