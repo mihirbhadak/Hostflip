@@ -274,6 +274,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fn = doRemove("host", o.Key, false)
 		case "delete":
 			fn = doRemove("host", o.Key, true)
+		case "editline":
+			fn = doLine(o.Key, o.IP, strings.Fields(o.Names), false)
+		case "deleteline":
+			fn = doLine(o.Key, "", nil, true)
 		case "rename":
 			fn = doRename(o.Name, o.To)
 		case "import":

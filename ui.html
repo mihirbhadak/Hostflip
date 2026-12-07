@@ -82,9 +82,6 @@
   .row .addr { font-family:var(--mono); font-size:13px; color:var(--dim); }
   .row .extra { font-size:12.5px; color:var(--dim); margin-top:2px; }
   .row.is-off .names { color:var(--dim); font-weight:500; }
-  #managed .row .btn { opacity:0; transition:opacity .12s; }
-  #managed .row:hover .btn, #managed .row:focus-within .btn { opacity:1; }
-  @media (hover:none) { #managed .row .btn { opacity:1; } }
 
   .sw { position:relative; width:44px; height:26px; flex:none; display:block; }
   .sw input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; z-index:1; }
@@ -253,7 +250,7 @@
       <label for="fIp">Send them to this address</label>
       <input id="fIp" name="ip" class="mono" autocomplete="off" spellcheck="false" placeholder="10.0.0.5">
     </div>
-    <div class="field">
+    <div class="field" id="groupField">
       <label for="fGroup">Group</label>
       <input id="fGroup" name="group" autocomplete="off" placeholder="None, or type a new group name">
       <div class="chips" id="groupChips"></div>
@@ -264,7 +261,7 @@
       <button class="btn quiet" type="button" data-act="close">Cancel</button>
     </div>
     <div class="more" id="hostMore">
-      <div class="more-item"><span>Leave the line in the hosts file as it is, but stop controlling it.</span>
+      <div class="more-item" id="unmanageItem"><span>Leave the line in the hosts file as it is, but stop controlling it.</span>
         <button class="btn small" type="button" data-act="unmanage">Stop managing</button></div>
       <div class="more-item" id="delAsk"><span>Remove the line from the hosts file.</span>
         <button class="btn small warn" type="button" data-act="del-ask">Delete line</button></div>
@@ -344,12 +341,17 @@ async function load(force) {
     const text = await (await api('/api/state')).text();
     document.body.classList.remove('offline');
     if (text === lastText && !force) return;
-    lastText = text; S = JSON.parse(text); render();
+    lastText = text; S = JSON.parse(text);
+    for (const k of ['groups', 'managed', 'other', 'log']) S[k] = S[k] || []; // an empty list may arrive as null
   } catch (e) {
     $('#offline').textContent = expect ? 'Updating Hostflip. This takes a few seconds.'
       : 'Hostflip is not running. Start it again, then this page reconnects by itself.';
     document.body.classList.add('offline');
+    return;
   }
+  // Drawing is outside the block above on purpose: a mistake in this page must show up as an
+  // error, not be mistaken for "Hostflip is not running".
+  try { render(); } catch (e) { console.error(e); toast('This page hit a problem: ' + e.message, true); }
 }
 // run one action, say what happened, then show the real state
 async function send(o, done) {
@@ -466,6 +468,7 @@ function build() {
   const other = S.other.map((h, i) => [h, i]).filter(([h]) => hit(h));
   const line = ([h, i]) => `<div class="row"><span class="mark ${h.on ? 'live' : ''}" title="${h.on ? 'Active' : 'Commented out'}"></span>
     <div class="who"><div class="names">${esc(label(h))}</div><div class="addr">${esc(h.ip)}</div>${h.note ? `<div class="extra">${esc(h.note)}</div>` : ''}</div>
+    <button class="btn small quiet" data-act="edit-line" data-i="${i}">Edit</button>
     <button class="btn small" data-act="manage" data-i="${i}">Manage</button></div>`;
   const live = other.filter(([h]) => h.on), off = other.filter(([h]) => !h.on);
   $('#otherWrap').hidden = !S.other.length;
@@ -524,13 +527,15 @@ document.addEventListener('change', e => {
 function openHost(mode, h) {
   dlg = {mode, h};
   const f = $('#hostForm'); f.reset();
-  $('#hostTitle').textContent = {add: 'Add a host', edit: 'Edit host', manage: 'Manage this entry'}[mode];
-  $('#hostLead').textContent = {add: 'It is added to your hosts file switched off, ready to turn on.', edit: '', manage: 'Hostflip will be able to switch this entry on and off. The line itself stays as it is.'}[mode];
+  $('#hostTitle').textContent = {add: 'Add a host', edit: 'Edit host', manage: 'Manage this entry', line: 'Edit entry'}[mode];
+  $('#hostLead').textContent = {add: 'It is added to your hosts file switched off, ready to turn on.', edit: '', manage: 'Hostflip will be able to switch this entry on and off. The line itself stays as it is.',
+    line: 'This changes the line in your hosts file. To switch it on and off from here, choose Manage instead.'}[mode];
   $('#hostLead').hidden = mode === 'edit';
-  $('#hostSave').textContent = {add: 'Add host', edit: 'Save changes', manage: 'Manage entry'}[mode];
+  $('#hostSave').textContent = {add: 'Add host', edit: 'Save changes', manage: 'Manage entry', line: 'Save changes'}[mode];
   if (h) { f.names.value = label(h); f.ip.value = h.ip; f.group.value = h.group || ''; }
   f.names.readOnly = f.ip.readOnly = mode === 'manage';
-  $('#hostMore').hidden = mode !== 'edit'; $('#delAsk').hidden = false; $('#delSure').hidden = true;
+  $('#hostMore').hidden = mode !== 'edit' && mode !== 'line'; $('#delAsk').hidden = false; $('#delSure').hidden = true;
+  $('#groupField').hidden = $('#unmanageItem').hidden = mode === 'line';
   $('#groupChips').innerHTML = S.groups.map(g => `<button type="button" class="chip" data-chip="${esc(g)}">${esc(g)}</button>`).join('');
   $('#hostErr').textContent = '';
   $('#hostDlg').showModal();
@@ -544,9 +549,10 @@ $('#hostForm').addEventListener('submit', async e => {
   if (names.split(/\s+/).some(n => !/^[A-Za-z0-9._-]+$/.test(n))) return fail('Host names can only use letters, numbers, dots and dashes.', f.names);
   if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && !(/^[0-9a-fA-F:.]+$/.test(ip) && ip.includes(':'))) return fail('Enter an IP address, like 10.0.0.5.', f.ip);
   try {
-    await api('/api/op', {op: 'save', key: dlg.mode === 'edit' ? dlg.h.key : '', ip, names, group});
+    await api('/api/op', dlg.mode === 'line' ? {op: 'editline', key: dlg.h.key, ip, names}
+      : {op: 'save', key: dlg.mode === 'edit' ? dlg.h.key : '', ip, names, group});
     $('#hostDlg').close();
-    toast({add: `Added ${names}. It is switched off.`, edit: 'Saved changes', manage: `Now managing ${names}`}[dlg.mode]);
+    toast({add: `Added ${names}. It is switched off.`, edit: 'Saved changes', line: 'Saved changes', manage: `Now managing ${names}`}[dlg.mode]);
     load(true);
   } catch (err) { fail(err.message); }
 });
@@ -575,11 +581,12 @@ document.addEventListener('click', async e => {
   else if (a === 'add') openHost('add');
   else if (a === 'edit') openHost('edit', S.managed[t.dataset.i]);
   else if (a === 'manage') openHost('manage', S.other[t.dataset.i]);
+  else if (a === 'edit-line') openHost('line', S.other[t.dataset.i]);
   else if (a === 'share') { $('#shareErr').textContent = ''; $('#shareDlg').showModal(); }
   else if (a === 'close') t.closest('dialog').close();
   else if (a === 'unmanage') { $('#hostDlg').close(); send({op: 'unmanage', key: dlg.h.key}, `Stopped managing ${label(dlg.h)}. Its line stays in the hosts file.`); }
   else if (a === 'del-ask' || a === 'del-no') { $('#delAsk').hidden = a === 'del-ask'; $('#delSure').hidden = a !== 'del-ask'; }
-  else if (a === 'delete') { $('#hostDlg').close(); send({op: 'delete', key: dlg.h.key}, `Deleted ${label(dlg.h)}`); }
+  else if (a === 'delete') { $('#hostDlg').close(); send({op: dlg.mode === 'line' ? 'deleteline' : 'delete', key: dlg.h.key}, `Deleted ${label(dlg.h)}`); }
   else if (a === 'rename') startRename(t.closest('.group'));
   else if (a === 'desk-yes' || a === 'desk-no') setDesk(a === 'desk-yes');
   else if (a === 'check') checkUpdate(t);

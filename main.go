@@ -144,7 +144,8 @@ func (c *Config) index(key string) int {
 	return -1
 }
 
-func (c *Config) groups() (out []string) {
+func (c *Config) groups() []string {
+	out := []string{} // never nil: the Configure screen receives it as a list even when empty
 	seen := map[string]bool{}
 	for _, h := range c.Hosts {
 		if h.Group != "" && !seen[h.Group] {
@@ -152,7 +153,7 @@ func (c *Config) groups() (out []string) {
 			out = append(out, h.Group)
 		}
 	}
-	return
+	return out
 }
 
 func decodeConfig(b []byte) (*Config, error) {
@@ -432,6 +433,22 @@ func (f *hostsFile) ensure(h Host) {
 	}
 }
 
+// rewrite changes an entry's address or names where it stands, keeping its on/off state and note.
+func (f *hostsFile) rewrite(oldKey string, h Host) {
+	for _, i := range f.find(oldKey) {
+		old, note := f.lines[i], ""
+		if old.note != "" {
+			note = "  # " + old.note
+		}
+		f.lines[i] = parseLine(h.text() + note)
+		if !old.on && offRe.MatchString(old.raw) {
+			f.off(i) // we switched it off, so keep saying so
+		} else if !old.on {
+			f.lines[i] = parseLine("# " + h.text() + note) // commented out by hand: stays a plain comment
+		}
+	}
+}
+
 func (f *hostsFile) remove(key string) {
 	var keep []line
 	for _, l := range f.lines {
@@ -652,17 +669,9 @@ func doSave(oldKey, ip string, names []string, group string) action {
 			return "", fmt.Errorf("%s is already managed", h.text())
 		}
 		if i := c.index(oldKey); oldKey != "" && i >= 0 {
-			if h.key() != oldKey { // rewrite the hosts line, keeping its on/off state and note
-				was, idx := f.isOn(oldKey), f.find(oldKey)
-				note := ""
-				if len(idx) > 0 && f.lines[idx[0]].note != "" {
-					note = "  # " + f.lines[idx[0]].note
-				}
-				f.remove(oldKey)
-				f.lines = append(f.lines, parseLine(h.text()+note))
-				if !was {
-					f.off(len(f.lines) - 1)
-				}
+			if h.key() != oldKey {
+				f.rewrite(oldKey, h)
+				f.ensure(h)
 			}
 			c.Hosts[i] = h
 			return "EDIT  " + h.text() + " (" + groupLabel(h.Group) + ")", nil
@@ -694,6 +703,36 @@ func doRemove(kind, name string, deleteLine bool) action {
 			}
 		}
 		return map[bool]string{true: "DELETE ", false: "UNMANAGE "}[deleteLine] + label, nil
+	}
+}
+
+// doLine edits or deletes a hosts-file entry that Hostflip does not manage.
+func doLine(key, ip string, names []string, del bool) action {
+	return func(c *Config, f *hostsFile) (string, error) {
+		idx := f.find(key)
+		if len(idx) == 0 {
+			return "", fmt.Errorf("that entry is no longer in the hosts file")
+		}
+		if c.index(key) >= 0 {
+			return "", fmt.Errorf("that entry is managed: change it in the managed list")
+		}
+		if del {
+			label := f.lines[idx[0]].h.text()
+			f.remove(key)
+			return "DELETE " + label, nil
+		}
+		h, err := newHost(ip, names, "")
+		if err != nil {
+			return "", err
+		}
+		if h.key() == key {
+			return "", nil
+		}
+		if len(f.find(h.key())) > 0 {
+			return "", fmt.Errorf("%s is already in the hosts file", h.text())
+		}
+		f.rewrite(key, h)
+		return "EDIT  " + h.text() + " (not managed)", nil
 	}
 }
 

@@ -87,7 +87,8 @@ shortcut while nothing is managed yet.
   state. *Rename* a group in place; hover a host and press *Edit* to change names, address or group,
   to *Stop managing* it (the line stays in the hosts file) or to *Delete line*.
 - **Add a host**: names, address, optional group. Typing a new group name creates the group.
-- **Not managed**: every other entry in your hosts file. Press *Manage* to take one over.
+- **Not managed**: every other entry in your hosts file. Press *Manage* to take one over, or *Edit* to
+  change its address or names, or to delete the line.
 - **Share setup**: export, import a file (or drop it in), or import from a web address. It also shows
   the one line a teammate can run instead.
 - **Filter** by name, address or group (press `/`).
@@ -175,6 +176,10 @@ Whether a host is on or off is not stored anywhere else: it is read from the hos
   IT to approve that one prompt.
 - **Hosts permission.** After setup, any program running as you can edit the hosts file without a prompt.
   `hostflip uninstall` takes the permission back.
+- **Antivirus.** The programs are not code-signed, and Hostflip edits the hosts file, which some antivirus
+  products treat as suspicious. McAfee has been seen to quarantine it shortly after setup: the tray icon
+  disappears and the Configure screen says Hostflip is not running. If that happens, restore it in your
+  antivirus and allow it there, or ask your IT team to.
 - **Browsers keep old connections.** After a switch, a tab that was already open can keep talking to the old
   server for a while. Close and reopen the tab, or restart the browser.
 - **Linux tray.** GNOME needs the "AppIndicator" extension to show tray icons; KDE, XFCE and others work as is.

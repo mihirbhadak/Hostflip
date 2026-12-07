@@ -165,7 +165,7 @@ default browser. This needs no UI library and looks the same on every OS.
 |---|---|
 | `GET /` | the page |
 | `GET /api/state` | managed hosts, other hosts-file entries, groups, log |
-| `POST /api/op` | one action: `set`, `save` (add/edit), `unmanage`, `delete`, `rename`, `import` |
+| `POST /api/op` | one action: `set`, `save` (add/edit), `unmanage`, `delete`, `editline`, `deleteline` (entries that are not managed), `rename`, `import`, `desktop`, `hostsfile` |
 | `GET /api/export` | the config for sharing |
 | `GET /api/update/check` | ask GitHub for the newest version and compare |
 | `POST /api/update/apply` | download that version and run it |
