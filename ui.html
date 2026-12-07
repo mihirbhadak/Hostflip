@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hostflip</title>
+<link rel="icon" id="fav" href="/favicon.ico">
+<style>
+  /* Colour means state, nothing else: green on, red all off, orange mixed, grey nothing yet.
+     Everything that is not a state is ink on a cool panel grey. */
+  :root {
+    --bg:#edf0f3; --surface:#fff; --ink:#15202b; --dim:#5b6875; --line:#d3dae1; --track:#b3bec9; --hover:#f4f6f8;
+    --on:#16a34a; --off:#dc2626; --mixed:#f59e0b; --none:#6b7280;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f151b; --surface:#171f28; --ink:#e8edf2; --dim:#93a0ad; --line:#27323e; --track:#3d4a57; --hover:#1c2630; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html { scrollbar-gutter:stable; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; -webkit-font-smoothing:antialiased; }
+  h1, h2, h3, p { margin:0; }
+  button, input { font:inherit; color:inherit; }
+  :focus-visible { outline:2px solid var(--ink); outline-offset:2px; border-radius:4px; }
+
+  .app { max-width:1120px; margin:0 auto; padding:32px 24px 80px; display:grid; grid-template-columns:288px minmax(0,1fr); gap:40px; align-items:start; }
+  .side { position:sticky; top:32px; display:grid; gap:32px; }
+
+  /* ---- status: the master button is the tray icon, on the page ---- */
+  .status { --state:var(--none); }
+  .status[data-state=on] { --state:var(--on); } .status[data-state=off] { --state:var(--off); } .status[data-state=mixed] { --state:var(--mixed); }
+  .master { display:block; width:128px; height:128px; padding:0; border:0; border-radius:50%; cursor:pointer; background:var(--state);
+    box-shadow:0 0 0 10px color-mix(in srgb, var(--state) 16%, transparent); transition:background .25s, box-shadow .25s, transform .12s; }
+  .master:hover { box-shadow:0 0 0 14px color-mix(in srgb, var(--state) 20%, transparent); }
+  .master:active { transform:scale(.95); }
+  .master:disabled { cursor:default; box-shadow:none; }
+  .master svg { width:100%; height:100%; display:block; }
+  .brand { font-size:13px; color:var(--dim); margin-bottom:20px; font-weight:600; letter-spacing:.01em; }
+  .state { font-size:30px; line-height:1.1; font-weight:680; letter-spacing:-.02em; margin-top:26px; }
+  .sub { color:var(--dim); margin-top:6px; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:22px; }
+
+  .btn { padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--surface); cursor:pointer; font-weight:550; font-size:14px; white-space:nowrap; transition:background .12s, border-color .12s; }
+  .btn:hover { border-color:var(--dim); }
+  .btn.solid { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .btn.solid:hover { opacity:.88; }
+  .btn.quiet { border-color:transparent; background:transparent; color:var(--dim); padding:6px 10px; }
+  .btn.quiet:hover { background:var(--hover); color:var(--ink); }
+  .btn.warn { color:var(--off); }
+  .btn.small { padding:5px 10px; font-size:13px; }
+
+  /* ---- activity ---- */
+  .activity h2, .section-title { font-size:15px; font-weight:650; }
+  .activity ol { list-style:none; margin:12px 0 0; padding:0; display:grid; gap:10px; }
+  .activity li { display:grid; grid-template-columns:10px 1fr; gap:10px; font-size:13.5px; line-height:1.4; }
+  .activity .pip { width:8px; height:8px; border-radius:50%; margin-top:6px; background:var(--track); }
+  .activity .pip.on { background:var(--on); }
+  .activity .what { overflow-wrap:anywhere; }
+  .activity .when { color:var(--dim); font-size:12.5px; }
+  .paths { font-size:12.5px; color:var(--dim); display:grid; gap:6px; overflow-wrap:anywhere; }
+  .paths b { font-weight:600; color:var(--ink); display:block; }
+
+  /* ---- main column ---- */
+  .toolbar { display:flex; gap:10px; margin-bottom:18px; }
+  .search { flex:1; padding:10px 14px; border-radius:10px; border:1px solid var(--line); background:var(--surface); }
+  .search::placeholder, .field input::placeholder { color:var(--dim); opacity:.8; }
+
+  .group { background:var(--surface); border-radius:10px; margin-bottom:14px; overflow:hidden; --bar:var(--track);
+    box-shadow:inset 4px 0 0 var(--bar), 0 0 0 1px var(--line); transition:box-shadow .25s; }
+  .group[data-state=on] { --bar:var(--on); } .group[data-state=mixed] { --bar:var(--mixed); }
+  .group-head { display:flex; align-items:center; gap:12px; padding:14px 16px 14px 20px; }
+  .group-head h3 { font-size:17px; font-weight:650; letter-spacing:-.01em; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .group-head input.rename { flex:1; min-width:0; font-size:17px; font-weight:650; padding:2px 8px; margin:-3px 0; border:1px solid var(--dim); border-radius:6px; background:var(--bg); }
+  .count { color:var(--dim); font-size:13.5px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .rows { list-style:none; margin:0; padding:0; }
+  .row { display:flex; align-items:center; gap:14px; padding:11px 16px 11px 20px; border-top:1px solid var(--line); transition:background .12s; }
+  .row:hover { background:var(--hover); }
+  .row .who { flex:1; min-width:0; }
+  .row .names { font-weight:560; overflow-wrap:anywhere; transition:color .2s; }
+  .row .addr { font-family:var(--mono); font-size:13px; color:var(--dim); }
+  .row .extra { font-size:12.5px; color:var(--dim); margin-top:2px; }
+  .row.is-off .names { color:var(--dim); font-weight:500; }
+  #managed .row .btn { opacity:0; transition:opacity .12s; }
+  #managed .row:hover .btn, #managed .row:focus-within .btn { opacity:1; }
+  @media (hover:none) { #managed .row .btn { opacity:1; } }
+
+  .sw { position:relative; width:44px; height:26px; flex:none; display:block; }
+  .sw input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; z-index:1; }
+  .sw i { position:absolute; inset:0; border-radius:99px; background:var(--track); transition:background .18s; }
+  .sw i::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgb(0 0 0 / .25); transition:transform .18s cubic-bezier(.3,.7,.3,1.2); }
+  .sw input:checked + i { background:var(--on); }
+  .sw input:checked + i::after { transform:translateX(18px); }
+  .sw input:indeterminate + i { background:var(--mixed); }
+  .sw input:indeterminate + i::after { transform:translateX(9px); }
+  .sw input:focus-visible + i { outline:2px solid var(--ink); outline-offset:2px; }
+
+  .section-title { margin:34px 0 4px; display:flex; align-items:baseline; gap:8px; }
+  .hint { color:var(--dim); font-size:13.5px; margin-bottom:12px; max-width:62ch; }
+  .plain { background:var(--surface); border-radius:10px; box-shadow:0 0 0 1px var(--line); overflow:hidden; }
+  .plain .row:first-child { border-top:0; }
+  .mark { width:10px; height:10px; border-radius:50%; flex:none; margin:0 17px; border:2px solid var(--track); }
+  .mark.live { background:var(--ink); border-color:var(--ink); }
+  details.plain { margin-top:10px; }
+  details.plain summary { padding:12px 20px; cursor:pointer; color:var(--dim); font-size:14px; }
+  details.plain[open] summary { border-bottom:1px solid var(--line); }
+
+  .empty { background:var(--surface); border-radius:10px; box-shadow:0 0 0 1px var(--line); padding:28px 24px; }
+  .empty h2 { font-size:20px; font-weight:670; letter-spacing:-.01em; }
+  .empty p { color:var(--dim); margin:6px 0 18px; max-width:56ch; }
+  .nomatch { color:var(--dim); padding:18px 4px; }
+
+  /* ---- dialogs ---- */
+  dialog { border:0; border-radius:14px; padding:0; width:min(480px, calc(100vw - 32px)); background:var(--surface); color:var(--ink); box-shadow:0 24px 70px rgb(0 0 0 / .35); }
+  dialog::backdrop { background:rgb(10 16 22 / .5); }
+  dialog[open] { animation:pop .16s ease-out; }
+  @keyframes pop { from { opacity:0; transform:translateY(8px) scale(.98); } }
+  .dlg { padding:24px; display:grid; gap:16px; }
+  .dlg h2 { font-size:20px; font-weight:670; letter-spacing:-.01em; }
+  .dlg .lead { color:var(--dim); margin-top:-10px; font-size:14px; }
+  .field { display:grid; gap:5px; }
+  .field label { font-size:13.5px; font-weight:600; }
+  .field input { padding:9px 12px; border-radius:8px; border:1px solid var(--line); background:var(--bg); width:100%; }
+  .field input[readonly] { color:var(--dim); }
+  .field input.mono { font-family:var(--mono); font-size:14px; }
+  .field small { color:var(--dim); font-size:12.5px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  .chip { padding:3px 10px; border-radius:99px; border:1px solid var(--line); background:transparent; font-size:13px; cursor:pointer; }
+  .chip:hover { border-color:var(--dim); }
+  .err { color:var(--off); font-size:13.5px; font-weight:550; }
+  .err:empty { display:none; }
+  .dlg-foot { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .dlg-foot .spacer { flex:1; }
+  .more { border-top:1px solid var(--line); padding-top:14px; display:grid; gap:10px; }
+  .more-item { display:flex; align-items:center; gap:12px; font-size:13.5px; color:var(--dim); }
+  .more-item span { flex:1; }
+  .drop { border:1.5px dashed var(--line); border-radius:10px; padding:18px; text-align:center; color:var(--dim); font-size:14px; cursor:pointer; display:block; transition:border-color .12s, background .12s; }
+  .drop:hover, .drop.over { border-color:var(--ink); background:var(--hover); color:var(--ink); }
+  .oneline { display:flex; gap:8px; align-items:center; background:var(--bg); border-radius:8px; padding:8px 8px 8px 12px; }
+  .oneline code { font-family:var(--mono); font-size:13px; flex:1; overflow-wrap:anywhere; }
+  .rule { height:1px; background:var(--line); }
+
+  /* ---- toasts + offline ---- */
+  #toasts { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); display:grid; gap:8px; z-index:20; width:max-content; max-width:calc(100vw - 32px); }
+  .toast { background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:10px; font-size:14px; font-weight:550; box-shadow:0 8px 30px rgb(0 0 0 / .25); animation:rise .2s ease-out; }
+  .toast.bad { background:var(--off); color:#fff; }
+  .toast.out { opacity:0; transform:translateY(6px); transition:.2s; }
+  @keyframes rise { from { opacity:0; transform:translateY(10px); } }
+  #offline { display:none; position:sticky; top:0; z-index:15; background:var(--off); color:#fff; text-align:center; padding:10px 16px; font-weight:550; }
+  body.offline #offline { display:block; }
+  body.offline .app { opacity:.45; pointer-events:none; }
+
+  @media (max-width:860px) {
+    .app { grid-template-columns:1fr; gap:24px; padding:20px 16px 80px; }
+    .side { display:contents; }
+    .status { display:grid; grid-template-columns:auto 1fr; column-gap:18px; align-items:center; }
+    .brand { grid-column:1 / -1; margin-bottom:12px; }
+    .master { width:84px; height:84px; grid-row:2 / 4; box-shadow:0 0 0 6px color-mix(in srgb, var(--state) 16%, transparent); }
+    .state { margin-top:0; font-size:24px; align-self:end; }
+    .sub { align-self:start; }
+    .actions { grid-column:1 / -1; }
+    .activity, .paths { order:3; }
+  }
+  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body>
+<div id="offline" role="alert">Hostflip is not running. Start it from the desktop shortcut, then this page reconnects by itself.</div>
+
+<div class="app">
+  <div class="side">
+    <section class="status" id="status" data-state="none">
+      <h1 class="brand">Hostflip</h1>
+      <button class="master" id="master" data-act="all">
+        <svg viewBox="0 0 100 100" aria-hidden="true"><g fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round"><path d="M50 24v27"/><path d="M34.5 35.5a22 22 0 1 0 31 0"/></g></svg>
+      </button>
+      <p class="state" id="stateText" aria-live="polite">&nbsp;</p>
+      <p class="sub" id="stateSub">&nbsp;</p>
+      <div class="actions">
+        <button class="btn solid" data-act="add">Add a host</button>
+        <button class="btn" data-act="share">Share setup</button>
+      </div>
+    </section>
+
+    <section class="activity">
+      <h2>Recent activity</h2>
+      <ol id="log"></ol>
+    </section>
+
+    <div class="paths" id="paths"></div>
+  </div>
+
+  <main>
+    <div class="toolbar">
+      <input class="search" id="filter" type="search" placeholder="Filter by name, address or group" aria-label="Filter hosts" autocomplete="off">
+    </div>
+    <div id="managed"></div>
+
+    <div id="otherWrap">
+      <h2 class="section-title">Not managed <span class="count" id="otherCount"></span></h2>
+      <p class="hint">Other entries in your hosts file. Hostflip never touches them unless you choose Manage.</p>
+      <div id="other"></div>
+    </div>
+  </main>
+</div>
+
+<dialog id="hostDlg" aria-labelledby="hostTitle">
+  <form class="dlg" id="hostForm" novalidate>
+    <h2 id="hostTitle"></h2>
+    <p class="lead" id="hostLead"></p>
+    <div class="field">
+      <label for="fNames">Host names</label>
+      <input id="fNames" name="names" autocomplete="off" spellcheck="false" placeholder="app.example.com api.example.com">
+      <small>Separate several names with a space.</small>
+    </div>
+    <div class="field">
+      <label for="fIp">Send them to this address</label>
+      <input id="fIp" name="ip" class="mono" autocomplete="off" spellcheck="false" placeholder="10.0.0.5">
+    </div>
+    <div class="field">
+      <label for="fGroup">Group</label>
+      <input id="fGroup" name="group" autocomplete="off" placeholder="None, or type a new group name">
+      <div class="chips" id="groupChips"></div>
+    </div>
+    <p class="err" id="hostErr" role="alert"></p>
+    <div class="dlg-foot">
+      <button class="btn solid" id="hostSave"></button>
+      <button class="btn quiet" type="button" data-act="close">Cancel</button>
+    </div>
+    <div class="more" id="hostMore">
+      <div class="more-item"><span>Leave the line in the hosts file as it is, but stop controlling it.</span>
+        <button class="btn small" type="button" data-act="unmanage">Stop managing</button></div>
+      <div class="more-item" id="delAsk"><span>Remove the line from the hosts file.</span>
+        <button class="btn small warn" type="button" data-act="del-ask">Delete line</button></div>
+      <div class="more-item" id="delSure" hidden><span>Delete this line for good?</span>
+        <button class="btn small warn" type="button" data-act="delete">Delete</button>
+        <button class="btn small quiet" type="button" data-act="del-no">Keep it</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="shareDlg" aria-labelledby="shareTitle">
+  <div class="dlg">
+    <h2 id="shareTitle">Share setup</h2>
+    <p class="lead">A setup is the list of managed hosts and their groups, in one small file.</p>
+    <div class="more-item" style="color:inherit"><span>Save your setup to send to someone.</span>
+      <button class="btn" data-act="export">Export file</button></div>
+    <div class="rule"></div>
+    <label class="drop" id="drop">Drop a setup file here, or choose one
+      <input type="file" id="file" accept=".json,application/json" hidden></label>
+    <form class="field" id="urlForm" novalidate>
+      <label for="fUrl">Or import from a web address</label>
+      <div style="display:flex; gap:8px">
+        <input id="fUrl" name="url" autocomplete="off" spellcheck="false" placeholder="https://intranet.example.com/hostflip-config.json">
+        <button class="btn solid">Import</button>
+      </div>
+      <small>Imported hosts are added switched off. Nothing you have is removed.</small>
+    </form>
+    <div id="lineWrap" hidden>
+      <div class="field"><label>Teammates can run this one line instead</label>
+        <div class="oneline"><code id="line"></code><button class="btn small" data-act="copy">Copy</button></div></div>
+    </div>
+    <p class="err" id="shareErr" role="alert"></p>
+    <div class="dlg-foot"><span class="spacer"></span><button class="btn quiet" data-act="close">Close</button></div>
+  </div>
+</dialog>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let S = null, lastText = '', sig = '', filter = '', renaming = null, dlg = null;
+
+// ---------- talking to Hostflip ----------
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? 'POST' : 'GET', headers: {'X-Hostflip': '1'}, body: body && JSON.stringify(body)});
+  if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  return r;
+}
+async function load(force) {
+  try {
+    const text = await (await api('/api/state')).text();
+    document.body.classList.remove('offline');
+    if (text === lastText && !force) return;
+    lastText = text; S = JSON.parse(text); render();
+  } catch (e) { document.body.classList.add('offline'); }
+}
+// run one action, say what happened, then show the real state
+async function send(o, done) {
+  try { await api('/api/op', o); if (done) toast(done); return true; }
+  catch (e) { toast(e.message, true); return false; }
+  finally { await load(true); }
+}
+function toast(text, bad) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : ''); t.textContent = text; if (bad) t.setAttribute('role', 'alert');
+  $('#toasts').append(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 220); }, bad ? 6000 : 2800);
+}
+
+// ---------- drawing ----------
+const label = h => h.names.join(' ');
+const hit = h => !filter || (h.ip + ' ' + label(h) + ' ' + (h.group || '')).toLowerCase().includes(filter);
+const groupsOf = () => [...S.groups, ''].filter(g => S.managed.some(h => h.group === g));
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+
+// two managed hosts that send the same name to different addresses cannot both be on
+function rival(h) {
+  for (const o of S.managed) {
+    if (o.key === h.key || o.ip === h.ip || o.ip.includes(':') !== h.ip.includes(':')) continue;
+    const shared = o.names.find(n => h.names.includes(n));
+    if (shared) return `Shares ${shared} with ${o.group || o.ip}. Only one of them can be on.`;
+  }
+  return '';
+}
+
+function render() {
+  const on = S.managed.filter(h => h.on).length, n = S.managed.length;
+  const text = {on: 'Everything is on', off: 'Everything is off', mixed: 'Some are on', none: 'Nothing to switch yet'}[S.state];
+  $('#status').dataset.state = S.state;
+  $('#stateText').textContent = text;
+  $('#stateSub').textContent = n ? `${on} of ${plural(n, 'host')} on` : 'Choose what to manage to get started.';
+  $('#master').disabled = !n;
+  $('#master').setAttribute('aria-label', !n ? 'Nothing to switch yet' : S.state === 'off' ? 'Turn everything on' : 'Turn everything off');
+  $('#master').title = $('#master').getAttribute('aria-label');
+  document.title = 'Hostflip: ' + text;
+  $('#fav').href = '/favicon.ico?' + S.state;
+
+  const now = JSON.stringify([filter, S.managed.map(h => [h.key, h.group, h.note, h.missing]), S.other.map(h => [h.key, h.on, h.note]), S.groups]);
+  if (now !== sig && renaming === null) { sig = now; build(); }
+  patch();
+  drawLog();
+  $('#paths').innerHTML = `<div><b>Hosts file</b>${esc(S.hostsFile)}</div><div><b>Setup file</b>${esc(S.configFile)}</div>`;
+}
+
+// build: the structure. Only runs when hosts, groups or the filter change, so switches can animate.
+function build() {
+  const sw = (kind, attr, text) => `<label class="sw"><input type="checkbox" data-sw="${kind}" ${attr} aria-label="${esc(text)}"><i></i></label>`;
+  const row = (h, i) => {
+    const extra = [h.note, h.missing ? 'Not in the hosts file yet. It is added when you switch it on.' : '', rival(h)].filter(Boolean);
+    return `<li class="row" data-i="${i}">${sw('host', `data-i="${i}"`, label(h))}
+      <div class="who"><div class="names">${esc(label(h))}</div><div class="addr">${esc(h.ip)}</div>
+      ${extra.map(x => `<div class="extra">${esc(x)}</div>`).join('')}</div>
+      <button class="btn small quiet" data-act="edit" data-i="${i}">Edit</button></li>`;
+  };
+  const groups = groupsOf();
+  let html = '';
+  if (!S.managed.length) {
+    html = `<div class="empty"><h2>Choose what Hostflip controls</h2>
+      <p>Add a host, take over an entry that is already in your hosts file, or import a setup a teammate shared.</p>
+      <div class="actions" style="margin:0"><button class="btn solid" data-act="add">Add a host</button><button class="btn" data-act="share">Import a setup</button></div></div>`;
+  } else {
+    groups.forEach((g, gi) => {
+      const rows = S.managed.map((h, i) => [h, i]).filter(([h]) => h.group === g && hit(h));
+      if (!rows.length) return;
+      html += `<section class="group" data-g="${gi}"><div class="group-head">
+        ${sw('group', `data-g="${gi}"`, g ? 'Group ' + g : 'Hosts without a group')}
+        <h3>${g ? esc(g) : 'No group'}</h3><span class="count"></span>
+        ${g ? `<button class="btn small quiet" data-act="rename" data-g="${gi}">Rename</button>` : ''}</div>
+        <ul class="rows">${rows.map(([h, i]) => row(h, i)).join('')}</ul></section>`;
+    });
+    if (!html) html = `<p class="nomatch">No managed host matches "${esc(filter)}".</p>`;
+  }
+  $('#managed').innerHTML = html;
+
+  const other = S.other.map((h, i) => [h, i]).filter(([h]) => hit(h));
+  const line = ([h, i]) => `<div class="row"><span class="mark ${h.on ? 'live' : ''}" title="${h.on ? 'Active' : 'Commented out'}"></span>
+    <div class="who"><div class="names">${esc(label(h))}</div><div class="addr">${esc(h.ip)}</div>${h.note ? `<div class="extra">${esc(h.note)}</div>` : ''}</div>
+    <button class="btn small" data-act="manage" data-i="${i}">Manage</button></div>`;
+  const live = other.filter(([h]) => h.on), off = other.filter(([h]) => !h.on);
+  $('#otherWrap').hidden = !S.other.length;
+  $('#otherCount').textContent = other.length === S.other.length ? S.other.length : `${other.length} of ${S.other.length}`;
+  $('#other').innerHTML = (live.length ? `<div class="plain">${live.map(line).join('')}</div>` : '')
+    + (off.length ? `<details class="plain" ${filter ? 'open' : ''}><summary>${plural(off.length, 'commented-out entry').replace('entrys', 'entries')}</summary>${off.map(line).join('')}</details>` : '')
+    + (!other.length ? `<p class="nomatch">No other entry matches "${esc(filter)}".</p>` : '');
+}
+
+// patch: the on/off state. Runs after every change without rebuilding anything.
+function patch() {
+  document.querySelectorAll('#managed .row').forEach(r => {
+    const h = S.managed[r.dataset.i]; if (!h) return;
+    r.classList.toggle('is-off', !h.on);
+    r.querySelector('[data-sw]').checked = h.on;
+  });
+  const groups = groupsOf();
+  document.querySelectorAll('#managed .group').forEach(s => {
+    const g = groups[s.dataset.g], all = S.managed.filter(h => h.group === g), on = all.filter(h => h.on).length;
+    const box = s.querySelector('[data-sw=group]');
+    s.dataset.state = on === 0 ? 'off' : on === all.length ? 'on' : 'mixed';
+    box.checked = on === all.length; box.indeterminate = on > 0 && on < all.length;
+    s.querySelector('.count').textContent = `${on} of ${all.length} on`;
+  });
+}
+
+// "2026-01-15 11:40:12  OFF  group Staging (2 hosts)  via tray" -> a sentence and a relative time
+function drawLog() {
+  const verbs = {ON: 'Turned on', OFF: 'Turned off', ADD: 'Added', EDIT: 'Changed', GROUP: 'Moved', UNMANAGE: 'Stopped managing', DELETE: 'Deleted', RENAME: 'Renamed', IMPORT: 'Imported', SETUP: 'Set up Hostflip'};
+  const from = {tray: 'from the tray', shortcut: 'from the desktop shortcut', configure: 'on this screen', terminal: 'from the terminal', setup: 'during setup'};
+  const ago = t => { const s = (Date.now() - new Date(t.replace(' ', 'T'))) / 1000;
+    return s < 50 ? 'just now' : s < 3300 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : t.slice(0, 10); };
+  $('#log').innerHTML = S.log.length ? S.log.slice().reverse().slice(0, 8).map(l => {
+    const m = l.match(/^(\S+ \S+)\s+(\S+)\s+(.*?)\s+via (\S+)$/); if (!m) return '';
+    const [, when, act, rest, via] = m, what = act === 'SETUP' ? verbs.SETUP : (verbs[act] || act) + ' ' + rest.replace(/(^|, )(\d{1,3}\.){3}\d{1,3} /g, '$1').replace(' -> ', ' to ');
+    return `<li><span class="pip ${act === 'ON' ? 'on' : ''}"></span><div><div class="what">${esc(what)}</div><div class="when" title="${esc(when)}">${ago(when)}, ${from[via] || esc(via)}</div></div></li>`;
+  }).join('') : '<li><span class="pip"></span><div class="when">Nothing yet. Switches you make show up here.</div></li>';
+}
+
+// ---------- switching (the screen changes at once, then confirms with the real state) ----------
+document.addEventListener('change', e => {
+  const t = e.target; if (!t.dataset.sw) return;
+  const on = t.checked;
+  if (t.dataset.sw === 'host') {
+    const h = S.managed[t.dataset.i]; h.on = on; patch();
+    send({op: 'set', target: 'host', name: h.key, on});
+  } else {
+    const g = groupsOf()[t.dataset.g], want = !S.managed.some(h => h.group === g && h.on);
+    S.managed.forEach(h => { if (h.group === g) h.on = want; }); patch();
+    send({op: 'set', target: 'group', name: g, on: want});
+  }
+});
+
+// ---------- host dialog: add, edit, or take over an existing entry ----------
+function openHost(mode, h) {
+  dlg = {mode, h};
+  const f = $('#hostForm'); f.reset();
+  $('#hostTitle').textContent = {add: 'Add a host', edit: 'Edit host', manage: 'Manage this entry'}[mode];
+  $('#hostLead').textContent = {add: 'It is added to your hosts file switched off, ready to turn on.', edit: '', manage: 'Hostflip will be able to switch this entry on and off. The line itself stays as it is.'}[mode];
+  $('#hostLead').hidden = mode === 'edit';
+  $('#hostSave').textContent = {add: 'Add host', edit: 'Save changes', manage: 'Manage entry'}[mode];
+  if (h) { f.names.value = label(h); f.ip.value = h.ip; f.group.value = h.group || ''; }
+  f.names.readOnly = f.ip.readOnly = mode === 'manage';
+  $('#hostMore').hidden = mode !== 'edit'; $('#delAsk').hidden = false; $('#delSure').hidden = true;
+  $('#groupChips').innerHTML = S.groups.map(g => `<button type="button" class="chip" data-chip="${esc(g)}">${esc(g)}</button>`).join('');
+  $('#hostErr').textContent = '';
+  $('#hostDlg').showModal();
+  (mode === 'add' ? f.names : f.group).focus();
+}
+$('#hostForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, names = f.names.value.trim(), ip = f.ip.value.trim(), group = f.group.value.trim();
+  const fail = (m, el) => { $('#hostErr').textContent = m; el && el.focus(); };
+  if (!names) return fail('Enter at least one host name.', f.names);
+  if (names.split(/\s+/).some(n => !/^[A-Za-z0-9._-]+$/.test(n))) return fail('Host names can only use letters, numbers, dots and dashes.', f.names);
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && !(/^[0-9a-fA-F:.]+$/.test(ip) && ip.includes(':'))) return fail('Enter an IP address, like 10.0.0.5.', f.ip);
+  try {
+    await api('/api/op', {op: 'save', key: dlg.mode === 'edit' ? dlg.h.key : '', ip, names, group});
+    $('#hostDlg').close();
+    toast({add: `Added ${names}. It is switched off.`, edit: 'Saved changes', manage: `Now managing ${names}`}[dlg.mode]);
+    load(true);
+  } catch (err) { fail(err.message); }
+});
+
+// ---------- share dialog ----------
+async function importSetup(o) {
+  $('#shareErr').textContent = '';
+  try { await api('/api/op', {op: 'import', ...o}); $('#shareDlg').close(); toast('Imported. New hosts are switched off.'); load(true); }
+  catch (e) { $('#shareErr').textContent = e.message; }
+}
+$('#urlForm').addEventListener('submit', e => { e.preventDefault(); const u = $('#fUrl').value.trim();
+  /^https?:\/\/\S+$/.test(u) ? importSetup({url: u}) : ($('#shareErr').textContent = 'Enter a web address that starts with https:// or http://'); });
+$('#fUrl').addEventListener('input', e => { const u = e.target.value.trim(), ok = /^https?:\/\/\S+\.\S+/.test(u);
+  $('#lineWrap').hidden = !ok; $('#line').textContent = 'hostflip import ' + u; });
+const readFile = async f => f && importSetup({config: await f.text()});
+$('#file').addEventListener('change', e => { readFile(e.target.files[0]); e.target.value = ''; });
+const drop = $('#drop');
+['dragover', 'dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.toggle('over', ev === 'dragover'); if (ev === 'drop') readFile(e.dataTransfer.files[0]); }));
+
+// ---------- buttons ----------
+document.addEventListener('click', async e => {
+  const chip = e.target.closest('[data-chip]'); if (chip) { $('#fGroup').value = chip.dataset.chip; return; }
+  const t = e.target.closest('[data-act]'); if (!t || !S) return;
+  const a = t.dataset.act;
+  if (a === 'all') { const want = S.state === 'off'; S.managed.forEach(h => h.on = want); patch(); send({op: 'set', target: 'all', on: want}); }
+  else if (a === 'add') openHost('add');
+  else if (a === 'edit') openHost('edit', S.managed[t.dataset.i]);
+  else if (a === 'manage') openHost('manage', S.other[t.dataset.i]);
+  else if (a === 'share') { $('#shareErr').textContent = ''; $('#shareDlg').showModal(); }
+  else if (a === 'close') t.closest('dialog').close();
+  else if (a === 'unmanage') { $('#hostDlg').close(); send({op: 'unmanage', key: dlg.h.key}, `Stopped managing ${label(dlg.h)}. Its line stays in the hosts file.`); }
+  else if (a === 'del-ask' || a === 'del-no') { $('#delAsk').hidden = a === 'del-ask'; $('#delSure').hidden = a !== 'del-ask'; }
+  else if (a === 'delete') { $('#hostDlg').close(); send({op: 'delete', key: dlg.h.key}, `Deleted ${label(dlg.h)}`); }
+  else if (a === 'rename') startRename(t.closest('.group'));
+  else if (a === 'copy') { await navigator.clipboard.writeText($('#line').textContent); t.textContent = 'Copied'; setTimeout(() => t.textContent = 'Copy', 1500); }
+  else if (a === 'export') { try { const b = await (await api('/api/export')).blob(), l = document.createElement('a');
+      l.href = URL.createObjectURL(b); l.download = 'hostflip-config.json'; l.click(); toast('Exported hostflip-config.json'); } catch (err) { toast(err.message, true); } }
+});
+document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); })); // click outside closes
+
+// rename a group in place: Enter or clicking away saves, Escape cancels
+function startRename(section) {
+  const g = groupsOf()[section.dataset.g], h3 = section.querySelector('h3');
+  const input = Object.assign(document.createElement('input'), {className: 'rename', value: g});
+  input.setAttribute('aria-label', 'Group name');
+  renaming = g; h3.replaceWith(input); input.focus(); input.select();
+  const finish = save => { if (renaming === null) return; renaming = null; const to = input.value.trim(); sig = '';
+    save && to && to !== g ? send({op: 'rename', name: g, to}, `Renamed ${g} to ${to}`) : render(); };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
+  input.addEventListener('blur', () => finish(true));
+}
+
+$('#filter').addEventListener('input', e => { filter = e.target.value.trim().toLowerCase(); if (S) render(); });
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); $('#filter').focus(); }
+});
+
+load(true); setInterval(load, 2000);
+</script>
+</body>
+</html>

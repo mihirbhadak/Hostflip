@@ -1,0 +1,56 @@
+# Builds Hostflip for Windows, Linux and macOS. Run it by hand (Actions tab) or push a tag like v1.0.
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows-linux:
+    runs-on: ubuntu-latest
+    env: { CGO_ENABLED: "0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - run: |
+          mkdir dist
+          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o dist/Hostflip-windows.exe .
+          GOOS=linux   GOARCH=amd64 go build -ldflags "-s -w" -o dist/hostflip-linux-amd64 .
+          GOOS=linux   GOARCH=arm64 go build -ldflags "-s -w" -o dist/hostflip-linux-arm64 .
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-linux, path: dist }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: dist/* }
+  mac:
+    runs-on: macos-latest
+    env: { CGO_ENABLED: "1", MACOSX_DEPLOYMENT_TARGET: "11.0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - run: |
+          APP=Hostflip.app/Contents
+          mkdir -p $APP/MacOS dist
+          GOARCH=arm64 go build -ldflags "-s -w" -o hs-arm64 .
+          GOARCH=amd64 go build -ldflags "-s -w" -o hs-amd64 .
+          lipo -create -output $APP/MacOS/Hostflip hs-arm64 hs-amd64
+          cat > $APP/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Hostflip</string>
+            <key>CFBundleExecutable</key><string>Hostflip</string>
+            <key>CFBundleIdentifier</key><string>local.hostflip</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSUIElement</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep -s - Hostflip.app
+          ditto -c -k --keepParent Hostflip.app dist/Hostflip-mac.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: dist }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: dist/* }
