@@ -144,6 +144,10 @@
   .set-row span { flex:1; }
   .set-note { font-size:12.5px; color:var(--dim); margin-top:-6px; }
   .set-note:empty { display:none; }
+  .hint { margin-top:16px; font-size:12.5px; color:var(--dim); }
+  .hint summary { cursor:pointer; }
+  .hint p { margin:6px 0 0; line-height:1.5; }
+  .hint code { user-select:all; }
   .ask { background:var(--surface); border-radius:10px; box-shadow:inset 4px 0 0 var(--ink), 0 0 0 1px var(--line); padding:14px 16px 14px 20px; margin-bottom:18px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   .ask div { flex:1; min-width:220px; }
   .ask b { display:block; font-weight:650; }
@@ -192,6 +196,9 @@
         <button class="btn solid" data-act="add">Add a host</button>
         <button class="btn" data-act="share">Share setup</button>
       </div>
+      <details class="hint"><summary>Site still showing the old server?</summary>
+        <p>A browser that already had the site open keeps its old connection, even in a new tab. Restart the browser,
+        or in Chrome or Edge open <code>chrome://net-internals/#sockets</code> and press <b>Flush socket pools</b>, then reload the site.</p></details>
     </section>
 
     <section class="activity">

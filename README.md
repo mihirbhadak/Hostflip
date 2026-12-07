@@ -183,7 +183,8 @@ Whether a host is on or off is not stored anywhere else: it is read from the hos
   disappears and the Configure screen says Hostflip is not running and that a security scanner is the likely cause. If that happens, restore it in your
   antivirus and allow it there, or ask your IT team to.
 - **Browsers keep old connections.** After a switch, a tab that was already open can keep talking to the old
-  server for a while. Close and reopen the tab, or restart the browser.
+  server for a while, and so can a new tab. Restart the browser, or in Chrome or Edge open
+  `chrome://net-internals/#sockets` and press *Flush socket pools*.
 - **Linux tray.** GNOME needs the "AppIndicator" extension to show tray icons; KDE, XFCE and others work as is.
 - **Test status.** Windows 11: tested. Linux: terminal commands tested; tray icon, Configure screen and
   desktop shortcut not yet seen on a real Linux desktop. Mac: builds, but has not been run on a Mac yet.

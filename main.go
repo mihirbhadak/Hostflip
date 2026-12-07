@@ -588,7 +588,7 @@ func actVia(by string, fn action) error {
 		if strings.HasPrefix(what, "all (") {
 			what = "Everything" + what[3:]
 		}
-		notify(map[bool]string{true: "Switched ON", false: "Switched OFF"}[on], what)
+		notify(map[bool]string{true: "Switched ON", false: "Switched OFF"}[on], what+". Restart the browser if a site still shows the old server.")
 	}
 	if isTray {
 		poke() // the tray redraws its icon, menu and the desktop shortcut right away
