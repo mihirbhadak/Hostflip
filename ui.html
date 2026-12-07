@@ -202,6 +202,8 @@
     <section class="settings">
       <div class="set-row"><span>Desktop shortcut</span>
         <label class="sw"><input type="checkbox" id="deskSw" aria-label="Desktop shortcut"><i></i></label></div>
+      <div class="set-row"><span>Notify me on every switch</span>
+        <label class="sw"><input type="checkbox" id="noteSw" aria-label="Notify me on every switch"><i></i></label></div>
       <div class="set-row"><span id="verText"></span>
         <button class="btn small" data-act="check">Check for updates</button></div>
       <p class="set-note" id="verMsg" aria-live="polite"></p>
@@ -345,7 +347,8 @@ async function load(force) {
     for (const k of ['groups', 'managed', 'other', 'log']) S[k] = S[k] || []; // an empty list may arrive as null
   } catch (e) {
     $('#offline').textContent = expect ? 'Updating Hostflip. This takes a few seconds.'
-      : 'Hostflip is not running. Start it again, then this page reconnects by itself.';
+      : 'Hostflip is not running. If you did not quit it, a security scanner (antivirus) on this computer has probably '
+        + 'blocked or removed it: look in its quarantine list, allow Hostflip, then start Hostflip again. This page reconnects by itself.';
     document.body.classList.add('offline');
     return;
   }
@@ -406,6 +409,7 @@ function drawSettings() {
   $('#problem').hidden = !S.problem; $('#problemText').textContent = S.problem || '';
   $('#deskAsk').hidden = S.desktop !== null || !!S.problem;
   $('#deskSw').checked = S.desktop === true;
+  $('#noteSw').checked = S.notify;
   $('#verText').textContent = 'Version ' + S.version.replace(/^v/, '');
   if (expect && S.version === expect) { toast('Updated to version ' + expect.replace(/^v/, '')); expect = null; $('#verMsg').textContent = ''; }
 }
@@ -431,6 +435,8 @@ async function uninstallNow() {
   $('#unDlg').close();
   try { await api('/api/uninstall', {}); } catch (e) { return toast(e.message, true); }
   gone = true; document.body.classList.add('offline', 'gone');
+  if (navigator.serviceWorker) (await navigator.serviceWorker.getRegistrations()).forEach(r => r.unregister());
+  if (window.caches) caches.delete('hostflip-page');
   $('#offline').textContent = 'Hostflip is uninstalled. Your hosts file was left as it is. You can close this tab.';
 }
 $('#pathForm').addEventListener('submit', e => { e.preventDefault(); send({op: 'hostsfile', name: e.target.path.value}, 'Using that hosts file'); });
@@ -497,7 +503,7 @@ function patch() {
 
 // "2026-01-15 11:40:12  OFF  group Staging (2 hosts)  via tray" -> a sentence and a relative time
 function drawLog() {
-  const verbs = {ON: 'Turned on', OFF: 'Turned off', ADD: 'Added', EDIT: 'Changed', GROUP: 'Moved', UNMANAGE: 'Stopped managing', DELETE: 'Deleted', RENAME: 'Renamed', IMPORT: 'Imported', SETUP: 'Set up Hostflip', DESKTOP: 'Desktop', HOSTSFILE: 'Hosts file'};
+  const verbs = {ON: 'Turned on', OFF: 'Turned off', ADD: 'Added', EDIT: 'Changed', GROUP: 'Moved', UNMANAGE: 'Stopped managing', DELETE: 'Deleted', RENAME: 'Renamed', IMPORT: 'Imported', SETUP: 'Set up Hostflip', DESKTOP: 'Desktop', NOTIFY: 'Notifications', HOSTSFILE: 'Hosts file'};
   const from = {tray: 'from the tray', shortcut: 'from the desktop shortcut', configure: 'on this screen', terminal: 'from the terminal', setup: 'during setup'};
   const ago = t => { const s = (Date.now() - new Date(t.replace(' ', 'T'))) / 1000;
     return s < 50 ? 'just now' : s < 3300 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : t.slice(0, 10); };
@@ -511,6 +517,7 @@ function drawLog() {
 // ---------- switching (the screen changes at once, then confirms with the real state) ----------
 document.addEventListener('change', e => {
   const t = e.target; if (t.id === 'deskSw') return setDesk(t.checked);
+  if (t.id === 'noteSw') return send({op: 'notify', on: t.checked}, t.checked ? 'Notifications are on' : 'Notifications are off');
   if (!t.dataset.sw) return;
   const on = t.checked;
   if (t.dataset.sw === 'host') {
@@ -617,6 +624,8 @@ document.addEventListener('keydown', e => {
 });
 
 load(true); setInterval(load, 2000);
+// Keeps a copy of this page, so it can still open and explain itself when Hostflip is not running.
+if (navigator.serviceWorker) navigator.serviceWorker.register('/sw.js').catch(() => {});
 </script>
 </body>
 </html>

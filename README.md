@@ -93,7 +93,8 @@ shortcut while nothing is managed yet.
   the one line a teammate can run instead.
 - **Filter** by name, address or group (press `/`).
 - **Recent activity**: the latest actions in plain words. `hostflip log` shows all 20.
-- **Desktop shortcut** switch, **Check for updates** and **Uninstall Hostflip**, in the side column.
+- **Desktop shortcut** and **Notify me on every switch** switches, **Check for updates** and
+  **Uninstall Hostflip**, in the side column.
 
 Switches respond at once and the page follows changes made from the tray or the terminal by itself.
 
@@ -109,6 +110,7 @@ hostflip export [file]                   write the config for sharing
 hostflip log                             last 20 actions
 hostflip config                          open the Configure screen
 hostflip desktop on|off                  add or remove the desktop shortcut
+hostflip notify on|off                   show a notification on every switch, or not
 hostflip update                          install the newest version, if there is one
 hostflip hosts-file [path]               show the hosts file in use, or set it if yours is elsewhere
 hostflip version                         show the installed version
@@ -178,7 +180,7 @@ Whether a host is on or off is not stored anywhere else: it is read from the hos
   `hostflip uninstall` takes the permission back.
 - **Antivirus.** The programs are not code-signed, and Hostflip edits the hosts file, which some antivirus
   products treat as suspicious. McAfee has been seen to quarantine it shortly after setup: the tray icon
-  disappears and the Configure screen says Hostflip is not running. If that happens, restore it in your
+  disappears and the Configure screen says Hostflip is not running and that a security scanner is the likely cause. If that happens, restore it in your
   antivirus and allow it there, or ask your IT team to.
 - **Browsers keep old connections.** After a switch, a tab that was already open can keep talking to the old
   server for a while. Close and reopen the tab, or restart the browser.

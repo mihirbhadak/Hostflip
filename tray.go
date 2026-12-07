@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/systray"
@@ -20,20 +21,53 @@ var uiHTML []byte
 
 // tray shows the icon and serves the Configure screen on this machine only.
 // It returns false, straight away, if a tray is already running.
+var (
+	isTray  bool
+	changed = make(chan struct{}, 1) // something was switched: redraw now, do not wait for the next look
+	desk    = make(chan string, 1)   // newest state for the desktop shortcut, which is slow to redraw
+	busy    sync.Mutex
+	lastDo  time.Time
+)
+
+func poke() {
+	select {
+	case changed <- struct{}{}:
+	default:
+	}
+}
+
+func wait() {
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+	}
+}
+
 func tray() bool {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return false
 	}
-	via = "tray"
+	via, isTray = "tray", true
 	go func() { time.Sleep(5 * time.Second); os.Remove(updateFile) }() // left over from an update
 	go http.Serve(ln, http.HandlerFunc(serve))
 	systray.Run(func() { go watch() }, func() {})
 	return true
 }
 
+// do runs one tray click. A click that arrives while a switch is still running, or straight after
+// one (the second half of a double-click), is dropped: otherwise it would switch back again.
 func do(fn action) {
-	if err := act(fn); err != nil {
+	if !busy.TryLock() {
+		return
+	}
+	defer busy.Unlock()
+	if time.Since(lastDo) < 600*time.Millisecond {
+		return
+	}
+	err := act(fn)
+	lastDo = time.Now()
+	if err != nil {
 		alert(err.Error())
 	}
 }
@@ -51,8 +85,13 @@ func watch() {
 	if goos == "windows" { // left click switches all; on macOS/Linux a click opens the menu, as usual there
 		systray.SetOnTapped(func() { do(doSet("all", "", nil)) })
 	}
+	go func() {
+		for st := range desk {
+			shortcut(st, false)
+		}
+	}()
 	last := ""
-	for ; ; time.Sleep(time.Second) {
+	for ; ; wait() {
 		c := loadConfig()
 		f, err := readHosts()
 		if err != nil {
@@ -69,7 +108,11 @@ func watch() {
 		last = key
 		systray.SetIcon(trayIcon(st))
 		systray.SetTooltip(name + ": " + stateNames[st])
-		shortcut(st, false)
+		select { // hand the shortcut the newest state, replacing one it has not got to yet
+		case <-desk:
+		default:
+		}
+		desk <- st
 
 		systray.ResetMenu()
 		if len(c.Hosts) == 0 {
@@ -131,6 +174,7 @@ type uiState struct {
 	State     string   `json:"state"`
 	Version   string   `json:"version"`
 	Desktop   *bool    `json:"desktop"` // desktop shortcut: true, false, or null = not asked yet
+	Notify    bool     `json:"notify"`
 	HostsFile string   `json:"hostsFile"`
 	OS        string   `json:"os"`
 	Problem   string   `json:"problem"` // set when the hosts file cannot be read
@@ -143,7 +187,7 @@ type uiState struct {
 
 func snapshot() (*uiState, error) {
 	c := loadConfig()
-	s := &uiState{State: "none", Version: version, Desktop: c.Desktop, HostsFile: hostsPath, OS: osNames[goos], Config: confPath,
+	s := &uiState{State: "none", Version: version, Desktop: c.Desktop, Notify: c.Notify == nil || *c.Notify, HostsFile: hostsPath, OS: osNames[goos], Config: confPath,
 		Groups: c.groups(), Managed: []uiHost{}, Other: []uiHost{}, Log: readLog()}
 	f, err := readHosts()
 	if err != nil { // the page then asks where the hosts file is
@@ -197,6 +241,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	case "/":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(uiHTML)
+	case "/sw.js":
+		w.Header().Set("Content-Type", "application/javascript")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write([]byte(swJS))
 	case "/favicon.ico":
 		if c, f := loadConfig(), (*hostsFile)(nil); true {
 			st := "none"
@@ -254,6 +302,12 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if o.Op == "hostsfile" {
 			if err := setHostsFile(o.Name, "configure"); err != nil {
+				fail(err)
+			}
+			return
+		}
+		if o.Op == "notify" && o.On != nil {
+			if err := setNotify(*o.On, "configure"); err != nil {
 				fail(err)
 			}
 			return
@@ -317,3 +371,18 @@ func openURL(url string) {
 		exec.Command("xdg-open", url).Start()
 	}
 }
+
+// swJS keeps a copy of the Configure page in the browser. If Hostflip stops (or a security scanner
+// stops it), opening or reloading the page still works and can say what happened, instead of the
+// browser's own "connection refused" error.
+const swJS = `const C = 'hostflip-page';
+self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.add('/'))); });
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', e => {
+  if (e.request.mode !== 'navigate') return;
+  e.respondWith(fetch(e.request).then(res => {
+    if (res.ok) { const copy = res.clone(); caches.open(C).then(c => c.put('/', copy)); }
+    return res;
+  }).catch(() => caches.match('/')));
+});
+`

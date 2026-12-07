@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"html"
 	"image"
 	"image/color"
 	"image/png"
@@ -118,12 +119,46 @@ func run(prog string, args ...string) (string, error) {
 
 // ps runs a PowerShell script (ships with Windows; -EncodedCommand avoids quoting trouble).
 func ps(script string) (string, error) {
+	out, err := psCmd(script).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func psCmd(script string) *exec.Cmd {
 	u := utf16.Encode([]rune(script))
 	b := make([]byte, 2*len(u))
 	for i, v := range u {
 		binary.LittleEndian.PutUint16(b[2*i:], v)
 	}
-	return run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
+	c := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
+	hide(c)
+	return c
+}
+
+const winAppID = `HKCU:\Software\Classes\AppUserModelId\` + name // lets Windows show notifications under our name
+
+// notify shows a desktop notification. It does not wait for it: the switch is already done.
+func notify(title, body string) {
+	var c *exec.Cmd
+	switch goos {
+	case "windows":
+		x := `<toast><visual><binding template="ToastGeneric"><text>` + html.EscapeString(title) + `</text><text>` + html.EscapeString(body) + `</text></binding></visual></toast>`
+		c = psCmd("$k='" + winAppID + "';if(!(Test-Path $k)){New-Item $k -Force|Out-Null;Set-ItemProperty $k DisplayName '" + name + "'};" +
+			"[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;" +
+			"[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;" +
+			"$x=New-Object Windows.Data.Xml.Dom.XmlDocument;$x.LoadXml('" + q(x) + "');" +
+			"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('" + name + "').Show((New-Object Windows.UI.Notifications.ToastNotification $x))")
+	case "darwin":
+		c = exec.Command("osascript", "-e", fmt.Sprintf("display notification %q with title %q subtitle %q", body, name, title))
+	default:
+		p, err := exec.LookPath("notify-send")
+		if err != nil {
+			return
+		}
+		c = exec.Command(p, "-a", name, name+": "+title, body)
+	}
+	if c.Start() == nil {
+		go c.Wait()
+	}
 }
 
 func q(s string) string { return strings.ReplaceAll(s, "'", "''") }
@@ -435,7 +470,8 @@ func uninstall(inTray bool) error {
 	removeShortcut()
 	switch goos {
 	case "windows":
-		ps("Remove-Item (Join-Path " + winFolder("Startup") + " '" + name + ".lnk') -ErrorAction SilentlyContinue")
+		ps("Remove-Item (Join-Path " + winFolder("Startup") + " '" + name + ".lnk') -ErrorAction SilentlyContinue;" +
+			"Remove-Item '" + winAppID + "' -Recurse -ErrorAction SilentlyContinue")
 	case "darwin":
 		os.Remove(macAgent)
 	default:

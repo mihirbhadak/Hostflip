@@ -39,6 +39,7 @@ const (
   hostflip log                            last 20 actions
   hostflip config                         open the Configure screen
   hostflip desktop on|off                 add or remove the desktop shortcut
+  hostflip notify on|off                  show a notification on every switch, or not
   hostflip update                         install the newest version, if there is one
   hostflip hosts-file [path]              show the hosts file in use, or set it if yours is elsewhere
   hostflip version                        show the installed version
@@ -79,6 +80,7 @@ type Config struct {
 	Granted   bool   // setup gave this user write access to the hosts file (so uninstall takes it back)
 	Desktop   *bool  // desktop shortcut wanted? nil = not asked yet
 	HostsFile string // only set when the hosts file is not in the system's usual place
+	Notify    *bool  // desktop notification on every switch? nil = yes
 }
 
 type fileGroup struct {
@@ -96,6 +98,7 @@ type fileSetup struct {
 	GrantedHostsAccess bool   `json:"grantedHostsAccess"`
 	DesktopShortcut    *bool  `json:"desktopShortcut,omitempty"`
 	HostsFile          string `json:"hostsFile,omitempty"`
+	Notifications      *bool  `json:"notifications,omitempty"`
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -187,6 +190,7 @@ func decodeConfig(b []byte) (*Config, error) {
 	}
 	if fc.Setup != nil {
 		c.Granted, c.Desktop, c.HostsFile = fc.Setup.GrantedHostsAccess, fc.Setup.DesktopShortcut, fc.Setup.HostsFile
+		c.Notify = fc.Setup.Notifications
 	}
 	return c, nil
 }
@@ -208,8 +212,8 @@ func (c *Config) encode(share bool) []byte {
 			fc.Ungrouped = append(fc.Ungrouped, h)
 		}
 	}
-	if (c.Granted || c.Desktop != nil || c.HostsFile != "") && !share {
-		fc.Setup = &fileSetup{c.Granted, c.Desktop, c.HostsFile}
+	if (c.Granted || c.Desktop != nil || c.HostsFile != "" || c.Notify != nil) && !share {
+		fc.Setup = &fileSetup{c.Granted, c.Desktop, c.HostsFile, c.Notify}
 	}
 	b, _ := json.MarshalIndent(fc, "", "  ")
 	return append(b, '\n')
@@ -579,8 +583,26 @@ func actVia(by string, fn action) error {
 	if msg != "" {
 		logAdd(msg, by)
 	}
-	shortcut(stateOf(c, f), false)
+	if on := strings.HasPrefix(msg, "ON "); (on || strings.HasPrefix(msg, "OFF ")) && (c.Notify == nil || *c.Notify) {
+		what := strings.TrimSpace(msg[4:])
+		if strings.HasPrefix(what, "all (") {
+			what = "Everything" + what[3:]
+		}
+		notify(map[bool]string{true: "Switched ON", false: "Switched OFF"}[on], what)
+	}
+	if isTray {
+		poke() // the tray redraws its icon, menu and the desktop shortcut right away
+	} else {
+		shortcut(stateOf(c, f), false)
+	}
 	return nil
+}
+
+func setNotify(on bool, by string) error {
+	return actVia(by, func(c *Config, f *hostsFile) (string, error) {
+		c.Notify = &on
+		return map[bool]string{true: "NOTIFY on", false: "NOTIFY off"}[on], nil
+	})
 }
 
 func plural(n int) string {
@@ -900,6 +922,12 @@ func main() {
 			err = fmt.Errorf("usage: hostflip desktop on|off")
 		} else {
 			err = setDesktop(arg == "on", via)
+		}
+	case "notify":
+		if arg != "on" && arg != "off" {
+			err = fmt.Errorf("usage: hostflip notify on|off")
+		} else {
+			err = setNotify(arg == "on", via)
 		}
 	case "hosts-file":
 		if arg != "" {
