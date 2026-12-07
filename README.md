@@ -166,7 +166,8 @@ Whether a host is on or off is not stored anywhere else: it is read from the hos
   server for a while. Close and reopen the tab, or restart the browser.
 - **Linux tray.** GNOME needs the "AppIndicator" extension to show tray icons; KDE, XFCE and others work as is.
 - **Test status.** Windows 11: tested. Linux: terminal commands tested; tray icon, Configure screen and
-  desktop shortcut not yet seen on a real Linux desktop. Mac: not yet built or run.
+  desktop shortcut not yet seen on a real Linux desktop. Mac: builds, but has not been run on a Mac yet.
+  Reports are welcome in the [issues](https://github.com/mihirbhadak/Hostflip/issues).
 
 ## Building
 

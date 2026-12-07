@@ -271,8 +271,17 @@ func pathSetup(add bool) {
 		os.WriteFile(filepath.Join(binDir, "hostflip.cmd"), []byte("@echo off\r\n\"%~dp0..\\hostflip.exe\" %* 2>&1 | findstr \"^\"\r\n"), 0o644)
 		os.WriteFile(filepath.Join(binDir, "hostflip"), []byte("#!/bin/sh\n\"$(dirname \"$0\")/../hostflip.exe\" \"$@\" 2>&1 | cat\n"), 0o755)
 	}
-	ps(fmt.Sprintf("$b='%s';$p=@([Environment]::GetEnvironmentVariable('Path','User') -split ';' | ?{$_ -and $_ -ne $b});"+
-		"if(%s){$p+=$b};[Environment]::SetEnvironmentVariable('Path',($p -join ';'),'User')", q(binDir), map[bool]string{true: "$true", false: "$false"}[add]))
+	// Edit the user's PATH in the registry directly. The usual .NET call also tells every open
+	// window about the change and waits for each one, which can take the best part of a minute;
+	// here that announcement runs in the background instead.
+	out, _ := ps(fmt.Sprintf("$k=Get-Item 'HKCU:Environment';$b='%s';$old=[string]$k.GetValue('Path','','DoNotExpandEnvironmentNames');"+
+		"$p=@($old -split ';' | ?{$_ -and $_ -ne $b});if(%s){$p+=$b};$new=$p -join ';';"+
+		"if($new -ne $old){Set-ItemProperty 'HKCU:Environment' Path $new -Type ExpandString;'changed'}", q(binDir), map[bool]string{true: "$true", false: "$false"}[add]))
+	if strings.Contains(out, "changed") {
+		c := exec.Command("powershell", "-NoProfile", "-Command", "[Environment]::SetEnvironmentVariable('HOSTFLIP_REFRESH',$null,'User')")
+		detach(c)
+		c.Start()
+	}
 }
 
 // ---------- install / uninstall ----------
